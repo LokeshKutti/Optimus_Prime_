@@ -134,8 +134,15 @@ for enrollment, verification and speech-to-text.
 2. Say an instruction ("Open Chrome"). It appears as "Recognized (name): …" (nothing is executed).
 3. **EMERGENCY STOP** (or `Ctrl+Shift+X`) → SUSPENDED. Press *Resume* to return to STANDBY.
 
-The labelled **SIMULATION** panel can still trigger the phrases for development; the speaker
-check stays real (you are then asked to say the phrase once more).
+The window has two tabs:
+* **Home** (everyday use) shows what the assistant is doing, how many people are enrolled, who
+  is verified, and what you said.
+* **Advanced** shows the technical details: status rows, event log, settings, Voice Settings and
+  the labelled **SIMULATION** panel. That panel can still trigger the phrases for development;
+  the speaker check stays real (you are then asked to say the phrase once more).
+
+The microphone status, **Turn mic off**, **?** (a short how-to) and **EMERGENCY STOP** are
+always visible.
 
 Data is written to `data/` (git-ignored):
 * `data/optimus.db`: audit log;

@@ -138,7 +138,7 @@ Security-relevant rules:
 Phase 3 adds **no new application states**. Microphone use is a `ListeningMode` derived
 from the state (`mode_for_state`), plus an explicit enrollment request.
 
-Handlers that run on the GUI thread (for example, the user presses Mic OFF) only *set flags*.
+Handlers that run on the GUI thread (for example, the user presses "Turn mic off") only *set flags*.
 The voice-worker applies them, so nothing slow ever runs on the GUI thread.
 
 ## 5. Data flow

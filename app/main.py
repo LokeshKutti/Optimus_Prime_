@@ -108,6 +108,10 @@ def main() -> int:
                     and tray is not None and enrolled)
     if start_hidden:
         logger.info("Started hidden in the system tray; say the wake phrase to open the interface")
+        activation = container.settings.activation
+        tray.showMessage(container.settings.app.name, (
+            f"Running in the background. Say “{activation.wake_phrase.title()}, "
+            f"{activation.activation_phrase.lower()}” to open, or click this icon."))
     else:
         if container.settings.ui.start_hidden:
             logger.info("Showing the window: phrase detection, the tray or a voice profile is missing")

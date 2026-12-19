@@ -124,7 +124,7 @@ reacts to what was said most recently.
 | AUTHENTICATING | VERIFICATION | only used when "ROLL ON" left no recording: one recording → speaker check |
 | ACTIVE | DICTATION | instructions → transcript → speaker check |
 | user pressed *Enroll* / *Add person* | ENROLLMENT | recordings → enrollment samples |
-| every other state, or Mic OFF | OFF | microphone **closed** |
+| every other state, or "Turn mic off" | OFF | microphone **closed** |
 
 `activation.phrase_detection` chooses how the phrases are heard:
 * `"auto"` (default): trained wake-word models if installed, otherwise the speech model;
@@ -363,7 +363,7 @@ transcripts on disk, or anything outside this computer.
 
 **Phrase spotting listens to the room.** In STANDBY, every recording is transcribed locally to
 look for "Optimus Prime". Those transcripts are only compared with the phrases and then
-discarded. The window's **Microphone** row and **Mic OFF** work as before.
+discarded. The window's **Microphone** status and **Turn mic off** work as before.
 
 **DPAPI:**
 * The encryption key comes from your Windows login, so there is no password in the project.
@@ -432,8 +432,8 @@ Automated tests cannot speak. Do this once, then after any change of microphone 
    delete `data/voice_profile.bin` yourself, and start again.
 2. `python -m app.main`. Without a profile, **Voice profiles** opens automatically ("Nobody
    enrolled yet").
-   * Check: the Speech row shows "faster-whisper base.en ready"; the Wake engine row shows
-     "speech: phrases heard by speech recognition".
+   * Check (in the **Advanced** tab): the Speech row shows "faster-whisper base.en ready"; the
+     Wake engine row shows "speech: phrases heard by speech recognition".
 3. Press **Enroll my voice**, type your name, and say the 12 prompts.
    * Check: a cough is rejected with a reason; "Enrollment complete" appears; the window shows
      "1 person enrolled" and your name as owner.
@@ -453,7 +453,7 @@ Automated tests cannot speak. Do this once, then after any change of microphone 
 10. **Add a person.** While verified as the owner: Voice profiles → **Add person…**. Then let
     them activate. Check: "Welcome, their name". Check that they cannot add or remove anyone.
 11. **Remove that person** (owner verified). Check: their phrase is now rejected.
-12. **Mic OFF**, **EMERGENCY STOP** and **Quit**: the microphone indicator disappears each time.
+12. **Turn mic off**, **EMERGENCY STOP** and **Quit** (Advanced tab, or the tray): the microphone indicator disappears each time.
 13. **Privacy.** Look in `data/`. Check: there is no `.wav` file; `voice_profile.bin` is not
     readable text; `optimus.log` contains no transcript text.
 
@@ -477,7 +477,8 @@ accurate but roughly three times slower.
 |---|---|
 | "Speaker model not installed" / "Speech model not installed" | run `python scripts/download_speech_models.py` |
 | "Speaker verification unavailable" and you can never activate | the safe behaviour: fix the model, then restart |
-| The phrase is not noticed | watch the Listening row: it should show "HEARING SPEECH…" while you talk. If not, raise the microphone level. Say it clearly in one breath. |
+| The window does not appear at start | with a profile enrolled the app starts in the tray: say the phrase, or click the icon next to the clock |
+| The phrase is not noticed | watch the Listening row (Advanced tab): it should show "HEARING SPEECH…" while you talk. If not, raise the microphone level. Say it clearly in one breath. |
 | Your own voice is rejected | re-enroll on the microphone you use; check scores with `speech_check.py`; lower the threshold slightly (e.g. 0.40) |
 | An app name is misspelled | add it to `speech_recognition.vocabulary` as a phrase ("Open Photoshop.") |
 | Recordings always "Too quiet" | raise the Windows microphone level (Settings → System → Sound → Input) |

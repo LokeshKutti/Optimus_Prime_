@@ -68,8 +68,11 @@ def test_main_window_reflects_state_changes(project_root: Path) -> None:
     qt_app.processEvents()
 
     assert "STANDBY" in window.state_indicator.text
+    assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == ["Home", "Advanced"]
+    assert window.tabs.currentIndex() == 0                   # opens on the simple Home tab
     assert window.sim_wake_button.isEnabled()
-    assert not window.sleep_button.isEnabled()
+    assert not window.sleep_button.isEnabled() and window.sleep_button.isHidden()
+    assert window.resume_button.isHidden()                   # only shown when it can be used
     assert "voice unavailable" in window.mic_indicator.text  # honest status: no model installed
     assert "not found" in window.engine_indicator.text
 
@@ -81,7 +84,7 @@ def test_main_window_reflects_state_changes(project_root: Path) -> None:
     window.emergency_button.click()
     qt_app.processEvents()
     assert container.state_manager.state is AppState.SUSPENDED
-    assert window.resume_button.isEnabled()
+    assert window.resume_button.isEnabled() and not window.resume_button.isHidden()
     assert window.event_log.count() >= 3
 
     bridge.close()
@@ -116,6 +119,9 @@ def test_voice_pipeline_reveals_window_verifies_and_shows_transcripts(tmp_path: 
         assert not window.isVisible()                         # started quietly
         assert wait_until(lambda: backend.open_streams == 1)  # listening in STANDBY
         assert wait_until(lambda: "enrolled" in window.profile_indicator.text)
+        assert wait_until(lambda: window.people_label.text() == "1 person enrolled")
+        assert window.verified_label.text() == "Not verified yet"
+        assert wait_until(lambda: window.home_mic_indicator.text.endswith("on"))
         assert "Say \u201cOPTIMUS PRIME, ROLL ON" in window.hint_label.text()
 
         rig.say(WAKE_MARKER)
@@ -131,12 +137,15 @@ def test_voice_pipeline_reveals_window_verifies_and_shows_transcripts(tmp_path: 
         rig.speak()
         assert wait_until(lambda: "ACTIVE" in window.state_indicator.text)
         assert "IDENTITY VERIFIED: Alex" in window.speaker_indicator.text
+        assert wait_until(lambda: window.verified_label.text() == "✔ Verified: Alex")
+        assert wait_until(lambda: not window.sleep_button.isHidden())
         assert wait_until(lambda: "LISTENING" in window.listening_indicator.text)
 
         rig.speak()                                            # an instruction
         assert wait_until(lambda: window.transcript_list.count() == 1)
         assert "Recognized (Alex): Open Google Chrome." in window.transcript_list.item(0).text()
         assert "TRANSCRIPTION COMPLETE" in window.speech_status_label.text()
+        assert wait_until(lambda: "say another instruction" in window.feedback_label.text())
 
         details = [e.details for e in container.audit_repository.recent(100)]
         assert any("microphone CONNECTED" in d for d in details)
@@ -185,6 +194,7 @@ def test_profiles_window_shows_people_and_only_allows_what_the_rules_allow(tmp_p
         assert not dialog.add_button.isEnabled() and not dialog.remove_button.isEnabled()
 
         rig.container.activation_service.sleep()
+        rig.wait_state(AppState.STANDBY)                      # microphone back on the phrases
         rig.speak(text="Optimus Prime, roll on.")             # Alex (owner) activates
         assert wait_until(lambda: "Verified now: <b>Alex</b>" in dialog.verified_label.text())
         dialog.profile_list.setCurrentRow(1)

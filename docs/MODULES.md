@@ -142,8 +142,12 @@ enrollment service and the simulator.
 
 Phase 3 added:
 * Voice profile, Speaker check and Speech status rows;
-* the "Recognized speech" transcript list (memory only, display only);
-* the Voice profiles and Voice Settings buttons.
+* the "What you said" transcript list (memory only, display only);
+* the Voice profiles and Voice Settings buttons;
+* two tabs: **Home** (state, hint, people enrolled / who is verified, what you said) for
+  everyday use, and **Advanced** (status rows, event log, settings, simulation, Voice Settings,
+  Quit). The microphone status, mic button, Sleep / Resume (shown only when usable), help and
+  EMERGENCY STOP sit outside the tabs, so they are always visible.
 
 ---
 
