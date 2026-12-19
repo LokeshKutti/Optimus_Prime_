@@ -30,8 +30,12 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.application.command_understanding.context import ConversationContext
+from app.application.command_understanding.interpreter import CommandInterpreter
+from app.application.command_understanding.responses import ResponseGenerator
 from app.application.services.activation_service import ActivationPolicy, ActivationService
 from app.application.services.audit_service import AuditService
+from app.application.services.command_router import CommandRouter
 from app.application.services.phrase_spotting_service import PhraseSpottingService
 from app.application.services.speaker_enrollment_service import EnrollmentPolicy, SpeakerEnrollmentService
 from app.application.services.speaker_verification_service import (
@@ -52,6 +56,7 @@ from app.core.interfaces.wake_word import WakeWordProvider
 from app.core.state_manager import StateManager
 from app.domain.events.voice_events import VoiceEngineStatusChanged
 from app.domain.models.voice import PhraseId
+from app.infrastructure.configuration.command_catalog_loader import load_command_catalog
 from app.infrastructure.configuration.settings import Settings, load_settings
 from app.infrastructure.database.audit_repository import SqliteAuditRepository
 from app.infrastructure.database.connection import Database
@@ -86,6 +91,7 @@ class Container:
     speaker_enrollment: SpeakerEnrollmentService
     speech_recognition: SpeechRecognitionService
     phrase_spotting: PhraseSpottingService | None
+    command_router: CommandRouter | None        # Phase 4: understands commands, executes nothing
     simulator: SimulatedVoiceInput | None
     voice: VoiceActivationController | None
     voice_unavailable_reason: str = ""
@@ -99,6 +105,8 @@ class Container:
     def start(self) -> None:
         """Start services. Audit starts first so it records the very first transition."""
         self.audit_service.start()
+        if self.command_router is not None:
+            self.command_router.start()         # before speech can arrive
         self.inference_worker.start()
         if self.speaker_verification is not None:
             self.speaker_verification.start()   # loads the speaker model in the background
@@ -124,6 +132,8 @@ class Container:
             self.voice.stop()
         self.inference_worker.stop()            # waits for a running model call to finish
         self.activation_service.shutdown()
+        if self.command_router is not None:
+            self.command_router.stop()          # forgets the conversation
         self.speaker_enrollment.stop()
         self.speech_recognition.stop()
         if self.speaker_verification is not None:
@@ -186,6 +196,7 @@ def build_container(
     router = UtteranceRouter(verification, enrollment, speech, phrases)
     voice, reason = _build_voice(settings, event_bus, state_manager, audio_backend, wake_word_provider, router,
                                  speech_phrases=phrases is not None)
+    activation = ActivationService(state_manager, event_bus, policy)
 
     return Container(
         settings=settings,
@@ -194,15 +205,48 @@ def build_container(
         database=database,
         audit_repository=audit_repository,
         audit_service=AuditService(event_bus, audit_repository),
-        activation_service=ActivationService(state_manager, event_bus, policy),
+        activation_service=activation,
         inference_worker=worker,
         speaker_verification=verification,
         speaker_enrollment=enrollment,
         speech_recognition=speech,
         phrase_spotting=phrases,
+        command_router=_build_commands(settings, event_bus, state_manager, activation),
         simulator=SimulatedVoiceInput(event_bus) if settings.ui.simulation_enabled else None,
         voice=voice,
         voice_unavailable_reason=reason,
+    )
+
+
+def _build_commands(settings: Settings, event_bus: EventBus, state_manager: StateManager,
+                    activation: ActivationService) -> CommandRouter | None:
+    """Phase 4: the command understanding engine.
+
+    A missing catalog file is not fatal (like missing models): commands are then not
+    understood, and transcripts are only shown. A catalog with mistakes stops the app
+    at startup with the reason, so a typo is never silently ignored.
+    """
+    commands = settings.command_understanding
+    if not commands.enabled:
+        logger.info("Command understanding disabled in settings")
+        return None
+    path = settings.resolve_path(commands.catalog_file)
+    if not path.is_file():
+        logger.warning("Command understanding unavailable: %s not found", path)
+        return None
+    catalog = load_command_catalog(path)
+    logger.info("Command catalog: %d phrases, %d applications, %d websites",
+                len(catalog.templates), len(catalog.applications), len(catalog.websites))
+    return CommandRouter(
+        event_bus, state_manager,
+        CommandInterpreter(catalog, min_similarity=commands.min_name_similarity,
+                           max_chars=commands.max_transcript_chars),
+        ConversationContext(commands.context_seconds),
+        ResponseGenerator(catalog, wake_phrase=settings.activation.wake_phrase,
+                          activation_phrase=settings.activation.activation_phrase),
+        speaker_threshold=settings.speaker_verification.threshold,
+        allow_unverified=settings.speaker_verification.mode == "simulated",
+        stop_listening=activation.sleep,
     )
 
 

@@ -18,6 +18,7 @@ from app.domain.events.voice_events import ListeningModeChanged
 from app.domain.models.app_state import AppState
 from app.domain.models.voice import ListeningMode, SpeakerRole, mode_for_state
 from app.voice.speaker_verification.profile_store import SpeakerProfile, SpeakerProfileStore
+from tests.conftest import copy_command_catalog
 from tests.voice_fakes import (
     MEMBER_VOICE,
     OWNER_VOICE,
@@ -135,6 +136,7 @@ def make_rig(project_root: Path, *, enrolled: bool = True, sample_timeout: float
     (project_root / "config").mkdir(parents=True, exist_ok=True)
     (project_root / "config" / "settings.toml").write_text(
         TEST_SETTINGS.format(sample_timeout=sample_timeout) + extra_settings, encoding="utf-8")
+    copy_command_catalog(project_root)
     if enrolled:
         enroll_owner_profile(project_root, with_member=with_member)
     backend, provider = FakeAudioBackend(), FakeWakeWordProvider()

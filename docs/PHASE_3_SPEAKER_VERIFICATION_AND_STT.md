@@ -23,7 +23,7 @@ a later phase.
 |---|---|
 | Phrases heard by speech recognition (no wake-word models needed) | ✅ implemented, tested with fakes and with the real model on synthetic voices |
 | Verification on the "ROLL ON" recording itself (no extra sentence) | ✅ implemented and tested |
-| Enrollment script: activation phrase, short commands, 2 sentences (12 recordings) | ✅ implemented, tested with fakes and real models |
+| Enrollment script: activation phrase, short commands, 2 sentences (17 recordings since Phase 4) | ✅ implemented, tested with fakes and real models |
 | Short commands verified reliably (synthetic voices) | ✅ measured, see section 7 |
 | App names spelled correctly ("Open Chrome", "Open Brave", "Open Edge") | ✅ measured, see section 8 |
 | Named profiles: owner / members, add, re-enroll, remove, permission rules | ✅ implemented and tested |
@@ -163,10 +163,12 @@ Blips shorter than 0.3 s are discarded. Each purpose has its own minimum
 1. Open **Voice profiles** (button in the window footer, or the tray menu). On first start
    without a profile it opens automatically.
 2. Press **Enroll my voice** (first person) or **Add person…**, and type the name.
-3. Say each prompt shown, normally. There are 12:
+3. Say each prompt shown, normally. There are 17:
    * "Optimus Prime, roll on." (twice), "Optimus Prime.", "Roll on.";
-   * six short commands: "Open Chrome.", "Open Edge.", "Open Brave.", "Open Notepad.",
-     "Close this window.", "Volume up.";
+   * eleven short commands: "Open Chrome.", "Open Edge.", "Open Brave.", "Open Notepad.",
+     "Close this window.", "Close Chrome.", "Close this application.", "Close it.",
+     "Quit Chrome.", "Open another tab.", "Volume up." (the closing ones were added after the
+     Phase 4 voice test: very short closing commands scored below the threshold);
    * two longer sentences.
    A recording that is too short, quiet, distorted or noisy is rejected with the reason, and
    the same prompt is shown again.
@@ -342,7 +344,7 @@ duplicate_window_seconds = 3.0
 vocabulary = "Open Chrome. Open Edge. Open Brave. ..."   # phrases to expect
 ```
 
-`enrollment_samples` was removed: the enrollment script is fixed (12 recordings). Voice
+`enrollment_samples` was removed: the enrollment script is fixed (17 recordings since Phase 4). Voice
 Settings writes the model, language and threshold to the git-ignored
 `config/settings.local.toml`; changes apply after a restart.
 
@@ -434,7 +436,7 @@ Automated tests cannot speak. Do this once, then after any change of microphone 
    enrolled yet").
    * Check (in the **Advanced** tab): the Speech row shows "faster-whisper base.en ready"; the
      Wake engine row shows "speech: phrases heard by speech recognition".
-3. Press **Enroll my voice**, type your name, and say the 12 prompts.
+3. Press **Enroll my voice**, type your name, and say the 17 prompts.
    * Check: a cough is rejected with a reason; "Enrollment complete" appears; the window shows
      "1 person enrolled" and your name as owner.
 4. Close the window. Say **"Optimus Prime, roll on"**, in one breath, at your normal volume.

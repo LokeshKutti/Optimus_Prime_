@@ -10,8 +10,8 @@ Transcribing first means a cough, a door or the TV produces "no words"
 instead of a confusing "voice not verified". The text of an unverified
 speaker is never published: it is discarded in memory.
 
-NOTHING is executed. Phase 3 only recognises and displays text; the command
-system comes in a later phase and will use an allowlisted command registry.
+NOTHING is executed. The Phase 4 command router listens to SpeechRecognized and
+turns the text into a structured command (understood and shown, not executed).
 
 Privacy: transcripts are published as events for the UI only. They are not
 written to the log file or the audit database (only their length is logged).
@@ -157,7 +157,7 @@ class SpeechRecognitionService:
             if self._speaker_check is not None:
                 check = self._speaker_check(utterance)
                 if not check.verified:
-                    self._fail(f"Ignored: speaker not verified ({check.message}, score {check.score:.2f})")
+                    self._fail(_not_verified_reason(utterance.duration_seconds, check.message, check.score))
                     return
                 speaker_score, speaker_name = check.score, check.speaker_name
         except Exception as exc:  # noqa: BLE001 - report any model failure to the user
@@ -192,3 +192,16 @@ class SpeechRecognitionService:
 
     def _fail(self, reason: str) -> None:
         self._bus.publish(SpeechRecognitionFailed(source=self.SOURCE, reason=reason))
+
+
+# Below this length the voiceprint has little to go on (real-mic log, Phase 4 test: commands of
+# 0.8-1.3 s scored 0.25-0.43, longer sentences mostly 0.47-0.62 against a threshold of 0.45).
+SHORT_COMMAND_SECONDS = 1.4
+
+
+def _not_verified_reason(seconds: float, message: str, score: float) -> str:
+    """Why a sentence was ignored. A very short one gets a hint the user can act on."""
+    if seconds < SHORT_COMMAND_SECONDS:
+        return (f"Ignored: speaker not verified. That was too short ({seconds:.1f} s) to recognise "
+                f"your voice: say it a little longer, like “Close Google Chrome”. (score {score:.2f})")
+    return f"Ignored: speaker not verified ({message}, score {score:.2f})"

@@ -61,7 +61,7 @@ class ActivationSettings:
 class UiSettings:
     simulation_enabled: bool = True
     window_width: int = 1100
-    window_height: int = 700
+    window_height: int = 780
     # Start hidden (system tray only) and appear on the wake phrase.
     # Ignored, so the window is shown, when voice activation is unavailable.
     start_hidden: bool = True
@@ -125,7 +125,19 @@ class SpeechRecognitionSettings:
     # name "Chrome", "Open Chrome." with the phrase "Open Chrome.").
     vocabulary: str = ("Open Chrome. Open Edge. Open Brave. Open Firefox. Open Notepad. Open Spotify. "
                        "Open YouTube. Open File Explorer. Open VS Code. Open WhatsApp. Open Claude. Open Settings. "
-                       "Close this window.")
+                       "Close this window. Close Chrome. Close this application. Close it. Quit. "
+                       "Open another tab.")
+
+
+@dataclass(frozen=True)
+class CommandUnderstandingSettings:
+    """Phase 4: understanding recognised speech as commands (nothing is executed)."""
+
+    enabled: bool = True
+    catalog_file: str = "config/commands.toml"   # phrases, applications, websites
+    context_seconds: float = 30.0                # how long follow-ups ("close it") remember
+    min_name_similarity: float = 0.85            # how close a misheard app name must be ("crome")
+    max_transcript_chars: int = 300
 
 
 @dataclass(frozen=True)
@@ -142,6 +154,7 @@ class Settings:
     wake_word: WakeWordSettings = field(default_factory=WakeWordSettings)
     speaker_verification: SpeakerVerificationSettings = field(default_factory=SpeakerVerificationSettings)
     speech_recognition: SpeechRecognitionSettings = field(default_factory=SpeechRecognitionSettings)
+    command_understanding: CommandUnderstandingSettings = field(default_factory=CommandUnderstandingSettings)
 
     def resolve_path(self, value: str) -> Path:
         """Turn a configured path into an absolute one (relative = project root)."""
@@ -182,6 +195,7 @@ _SECTIONS: dict[str, type] = {
     "wake_word": WakeWordSettings,
     "speaker_verification": SpeakerVerificationSettings,
     "speech_recognition": SpeechRecognitionSettings,
+    "command_understanding": CommandUnderstandingSettings,
 }
 
 # Environment variable -> (section, key). Only these are read from the environment.
@@ -312,6 +326,16 @@ def _validate(settings: Settings) -> None:
         raise ConfigurationError(f"speech_recognition.compute_type must be one of {list(_COMPUTE_TYPES)}")
     if not 1 <= speech.beam_size <= 10 or speech.cpu_threads < 0 or speech.timeout_seconds <= 0:
         raise ConfigurationError("speech_recognition: beam_size 1..10, cpu_threads >= 0, timeout > 0")
+
+    commands = settings.command_understanding
+    if not 1.0 <= commands.context_seconds <= 600.0:
+        raise ConfigurationError("command_understanding.context_seconds must be between 1 and 600")
+    if not 0.5 <= commands.min_name_similarity < 1.0:
+        raise ConfigurationError("command_understanding.min_name_similarity must be between 0.5 and 1 (exclusive)")
+    if not 20 <= commands.max_transcript_chars <= 2000:
+        raise ConfigurationError("command_understanding.max_transcript_chars must be between 20 and 2000")
+    if not commands.catalog_file.strip():
+        raise ConfigurationError("command_understanding.catalog_file must not be empty")
 
 
 def load_settings(

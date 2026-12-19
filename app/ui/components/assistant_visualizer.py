@@ -30,7 +30,7 @@ class AssistantVisualizer(QWidget):
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
-        self.setMinimumSize(320, 320)
+        self.setMinimumSize(140, 140)
         self._state = AppState.INITIALIZING
         self._phase = 0.0
         self._burst = 0.0  # 1.0 right after a state change, fades to 0 (activation flash)

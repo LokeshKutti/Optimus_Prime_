@@ -36,7 +36,7 @@ max_authentication_attempts = 3
 # The SIMULATION panel lets you drive the state machine before real voice input exists.
 simulation_enabled = true
 window_width = 1100
-window_height = 700
+window_height = 780   # made smaller automatically if the screen is smaller
 # Start in the system tray and appear when the wake phrase is heard.
 # (Ignored, so the window is shown, if voice activation is unavailable.)
 start_hidden = true
@@ -107,4 +107,15 @@ timeout_seconds = 20.0
 duplicate_window_seconds = 3.0
 # Example phrases the speech model should expect, so app names are spelled correctly.
 # Whole phrases ("Open Chrome.") work better than bare names ("Chrome").
-vocabulary = "Open Chrome. Open Edge. Open Brave. Open Firefox. Open Notepad. Open Spotify. Open YouTube. Open File Explorer. Open VS Code. Open WhatsApp. Open Claude. Open Settings. Close this window."
+vocabulary = "Open Chrome. Open Edge. Open Brave. Open Firefox. Open Notepad. Open Spotify. Open YouTube. Open File Explorer. Open VS Code. Open WhatsApp. Open Claude. Open Settings. Close this window. Close Chrome. Close this application. Close it. Quit. Open another tab."
+
+[command_understanding]
+# Phase 4: recognised speech is turned into structured commands. NOTHING is executed.
+enabled = true
+# Phrases, applications and websites the assistant understands (edit to add your own).
+catalog_file = "config/commands.toml"
+# How long follow-ups remember the conversation ("Open Chrome" ... "Close it").
+context_seconds = 30.0
+# How close a misheard application name must be to count (1.0 = identical). "crome" = 0.91.
+min_name_similarity = 0.85
+max_transcript_chars = 300

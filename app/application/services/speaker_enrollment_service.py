@@ -68,6 +68,12 @@ ENROLLMENT_SCRIPT: tuple[EnrollmentPrompt, ...] = (
     EnrollmentPrompt("Open Brave.", True),
     EnrollmentPrompt("Open Notepad.", True),
     EnrollmentPrompt("Close this window.", True),
+    # Closing commands are very short, so the voice check needs examples of them (Phase 4 test).
+    EnrollmentPrompt("Close Chrome.", True),
+    EnrollmentPrompt("Close this application.", True),
+    EnrollmentPrompt("Close it.", True),
+    EnrollmentPrompt("Quit Chrome.", True),  # a bare "Quit." can be too short to record
+    EnrollmentPrompt("Open another tab.", True),
     EnrollmentPrompt("Volume up.", True),
     EnrollmentPrompt("The quick brown fox jumps over the lazy dog near the river bank.", False),
     EnrollmentPrompt("Please open my documents and show me the schedule for today.", False),

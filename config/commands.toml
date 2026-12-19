@@ -1,0 +1,291 @@
+# OPTIMUS PRIME: what the assistant understands (Phase 4).
+#
+# Phase 4 only UNDERSTANDS commands. Nothing listed here is executed.
+# This file is checked at startup: a mistake stops the app with a clear message.
+#
+# How phrases work (all lower case):
+#   open {app}            {app}, {query} and {website} are slots: the words said there
+#   open [a] new tab      [a] is optional
+#   (launch|start) {app}  (x|y) means one of these words
+# Leave out "please", "can you" and similar words: they are removed before matching
+# (see [language]). Punctuation is removed too.
+#
+# How to add an application: add an [[applications]] block with an id (lower-case
+# letters, digits and _ only), the display name, and the names people say.
+# Using the same alias for two entries makes it ambiguous, and the assistant asks.
+
+[language]
+# Removed from the START of a sentence (repeatedly): "can you please open chrome" -> "open chrome".
+leading_fillers = [
+    "hey optimus prime", "hey optimus", "optimus prime", "optimus", "okay", "ok", "hey",
+    "please", "kindly", "can you", "could you", "would you", "will you",
+    "i want to", "i would like to", "i need to", "i wanna", "let us", "go ahead and", "just",
+]
+# Removed from the END of a sentence: "open chrome for me" -> "open chrome".
+trailing_fillers = ["please", "for me", "now", "right now", "thanks", "thank you"]
+# Removed wherever they appear.
+remove_anywhere = ["please", "currently"]
+# Words that point at something without naming it: "open it" -> "Which application?"
+pronouns = [
+    "it", "this", "that", "this one", "that one", "something", "anything",
+    "app", "an app", "the app", "this app", "application", "an application",
+    "the application", "this application", "program", "a program", "the program",
+]
+
+# ------------------------------------------------------------ intents ---
+
+[intents.LAUNCH_APPLICATION]
+phrases = [
+    "(open|launch|start|run|load) {app}",
+    "(open up|start up|fire up|bring up) {app}",
+    "use {app}",
+]
+
+[intents.CLOSE_APPLICATION]
+phrases = [
+    "(close|quit|exit|shut down|kill) {app}",
+    "(close|quit|exit) [this|that|the] [current|active] window",
+    "(close|quit|exit)",
+]
+
+[intents.MINIMIZE_WINDOW]
+phrases = [
+    "(minimize|minimise) {app}",
+    "(minimize|minimise) [this|the] [current|active] window",
+    "(minimize|minimise)",
+]
+
+[intents.MAXIMIZE_WINDOW]
+phrases = [
+    "(maximize|maximise) {app}",
+    "(maximize|maximise) [this|the] [current|active] window",
+    "(maximize|maximise)",
+]
+
+[intents.RESTORE_WINDOW]
+phrases = [
+    "restore {app}",
+    "restore [this|the] [current|active] window",
+    "restore",
+]
+
+[intents.SWITCH_APPLICATION]
+phrases = [
+    "(switch|change|go|go back|move) to {app}",
+]
+
+[intents.OPEN_NEW_TAB]
+phrases = [
+    "(open|create|add) [a] new [browser] tab",
+    "new [browser] tab",
+    "open [a] tab",
+    "(open|create|add) (another|one more) [browser] tab",
+    "another tab",
+]
+
+[intents.CLOSE_CURRENT_TAB]
+phrases = [
+    "close [this|that|the] [current] [browser] tab",
+]
+
+[intents.SWITCH_NEXT_TAB]
+phrases = [
+    "(switch|go|move|change) to [the] next tab",
+    "next tab",
+]
+
+[intents.SWITCH_PREVIOUS_TAB]
+phrases = [
+    "(switch|go|move|change) [back] to [the] (previous|last) tab",
+    "(previous|last) tab",
+    "go back [a] tab",
+]
+
+[intents.MOVE_TAB_LEFT]
+phrases = [
+    "(move|shift) [this|the] [current] tab [to] [the] left",
+]
+
+[intents.MOVE_TAB_RIGHT]
+phrases = [
+    "(move|shift) [this|the] [current] tab [to] [the] right",
+]
+
+[intents.WEB_SEARCH]
+phrases = [
+    "(search|search for|look up|google|find|search the web for|search online for|search google for) {query}",
+    "(search|search for|look up|google|find) {query} (on google|on the web|on the internet|online)",
+    "(search|search the web|search online|look something up)",
+]
+
+[intents.OPEN_WEBSITE]
+phrases = [
+    "(open|visit|go to|browse to|navigate to) [the] (website|site|page) {website}",
+    "(open|visit|go to|browse to|navigate to) {website}",
+    "(open|visit|go to) [a] (website|site)",
+]
+
+[intents.SHOW_DESKTOP]
+phrases = [
+    "(show|go to) [me] [the] desktop",
+    "(minimize|minimise) (all|everything) [windows]",
+]
+
+[intents.VOLUME_UP]
+phrases = [
+    "(volume|sound) up",
+    "turn [the] (volume|sound) up",
+    "turn up [the] (volume|sound)",
+    "(raise|increase) [the] (volume|sound)",
+    "[make it] louder",
+]
+
+[intents.VOLUME_DOWN]
+phrases = [
+    "(volume|sound) down",
+    "turn [the] (volume|sound) down",
+    "turn down [the] (volume|sound)",
+    "(lower|decrease|reduce) [the] (volume|sound)",
+    "[make it] quieter",
+]
+
+[intents.MUTE_VOLUME]
+phrases = [
+    "mute [the] [volume|sound|audio]",
+    "(turn|switch) off [the] (volume|sound|audio)",
+    "silence",
+]
+
+[intents.LOCK_SCREEN]
+phrases = [
+    "lock [the] [screen|computer|pc|laptop]",
+]
+
+[intents.STOP_LISTENING]
+phrases = [
+    "stop listening",
+    "[go to] sleep",
+    "(that is all|that will be all|goodbye|bye)",
+]
+
+[intents.CANCEL_COMMAND]
+phrases = [
+    "cancel [that|it|this|the command]",
+    "(never mind|nevermind|forget it|forget that|stop|abort)",
+]
+
+[intents.REPEAT_LAST_RESPONSE]
+phrases = [
+    "(repeat|say) that [again]",
+    "repeat [yourself]",
+    "say [it] again",
+    "(what did you say|come again|pardon)",
+]
+
+[intents.HELP]
+phrases = [
+    "help [me]",
+    "(what can you do|what can i say|how do i use you|how does this work)",
+    "show [the] help",
+]
+
+[intents.SHOW_STATUS]
+phrases = [
+    "[show] [the] status",
+    "what is [your|the] status",
+    "are you listening",
+    "status report",
+]
+
+[intents.LIST_APPLICATIONS]
+phrases = [
+    "(what|which) (applications|apps|programs) (are available|can you open|do you know|do you have)",
+    "list [the|all] [available] (applications|apps|programs)",
+    "show [me] [the|all] [available] (applications|apps|programs)",
+]
+
+# ------------------------------------------------------- applications ---
+# "google" is also a website below: "Open Google" is ambiguous, so the assistant asks.
+
+[[applications]]
+id = "google_chrome"
+name = "Google Chrome"
+aliases = ["google chrome", "chrome", "chrome browser", "google"]
+
+[[applications]]
+id = "microsoft_edge"
+name = "Microsoft Edge"
+aliases = ["microsoft edge", "edge", "edge browser"]
+
+[[applications]]
+id = "brave"
+name = "Brave"
+aliases = ["brave", "brave browser"]
+
+[[applications]]
+id = "firefox"
+name = "Firefox"
+aliases = ["firefox", "mozilla firefox", "fire fox"]
+
+[[applications]]
+id = "visual_studio_code"
+name = "Visual Studio Code"
+aliases = ["visual studio code", "vs code", "vscode", "code editor"]
+
+[[applications]]
+id = "notepad"
+name = "Notepad"
+aliases = ["notepad", "note pad"]
+
+[[applications]]
+id = "file_explorer"
+name = "File Explorer"
+aliases = ["file explorer", "explorer", "files", "my files"]
+
+[[applications]]
+id = "spotify"
+name = "Spotify"
+aliases = ["spotify"]
+
+[[applications]]
+id = "whatsapp"
+name = "WhatsApp"
+aliases = ["whatsapp", "whats app"]
+
+[[applications]]
+id = "claude"
+name = "Claude"
+aliases = ["claude"]
+
+[[applications]]
+id = "settings"
+name = "Windows Settings"
+aliases = ["settings", "windows settings"]
+
+[[applications]]
+id = "calculator"
+name = "Calculator"
+aliases = ["calculator"]
+
+# ------------------------------------------------------------ websites ---
+# Websites can also be named directly as a domain: "go to wikipedia.org".
+
+[[websites]]
+id = "google.com"
+name = "google.com"
+aliases = ["google", "google website", "google.com"]
+
+[[websites]]
+id = "youtube.com"
+name = "YouTube"
+aliases = ["youtube", "you tube", "youtube.com"]
+
+[[websites]]
+id = "github.com"
+name = "GitHub"
+aliases = ["github", "git hub", "github.com"]
+
+[[websites]]
+id = "mail.google.com"
+name = "Gmail"
+aliases = ["gmail", "g mail", "my email", "my mail"]

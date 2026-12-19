@@ -125,14 +125,14 @@ Security-relevant rules:
   (ACTIVE, EXECUTING). Future modules must check `StateManager.is_operational` and stop
   when they receive a `StateChanged` that leaves those states, or an `EmergencyStopRequested`.
 
-### Threads (Phases 2 and 3)
+### Threads (Phases 2 to 4)
 
 | Thread | Owns | Talks to others via |
 |---|---|---|
 | GUI (main) | all widgets, tray, Voice profiles, Voice Settings | `QtEventBridge` signals in; service method calls out |
 | `audio-capture` | the microphone stream | bounded queue → voice-worker; status callback → bus |
 | `voice-worker` | `WakeWordEngine`, `UtteranceSegmenter` | bus (detections, status); recordings → `UtteranceRouter` |
-| `voice-inference` (Phase 3) | speaker model + Whisper model | jobs submitted by the four speech services; results → bus |
+| `voice-inference` (Phase 3) | speaker model + Whisper model; also runs the Phase 4 command router (pure text, fast) | jobs submitted by the four speech services; results → bus |
 | `threading.Timer` | INTERFACE_READY timeout, verification-sample timeout | the owning service |
 
 Phase 3 adds **no new application states**. Microphone use is a `ListeningMode` derived
@@ -199,13 +199,32 @@ No event carries audio. Sentences reach the services only through the in-memory
 In Phase 2, the **voice module replaces `SimulatedVoiceInput`** and publishes the same
 event. Nothing to its right in this diagram changes.
 
-### Future command flow (Phase 3 design)
+### Command understanding (Phase 4)
 
 ```
-voice/gesture ─▶ CommandRequested(event) ─▶ CommandRouter ─▶ CommandRegistry (allowlist)
-    ─▶ requires confirmation? ─▶ ConfirmationRequested ─▶ UI / voice "yes"
-    ─▶ StateManager: ACTIVE ─▶ EXECUTING ─▶ automation adapter ─▶ EXECUTING ─▶ ACTIVE
-    ─▶ CommandCompleted / CommandFailed ─▶ audit + TTS feedback
+SpeechRecognized(text, speaker, score)        (Phase 3: verified voice, ACTIVE only)
+  ─▶ CommandRouter.handle_text                (runs on the voice-inference thread, ~0.2 ms)
+       ├─ not ACTIVE / speaker score < threshold ─▶ CommandRejected
+       ├─ CommandInterpreter(text, ConversationContext)
+       │     normalise ─▶ match phrase templates ─▶ resolve app/website names ─▶ StructuredCommand
+       ├─ CommandRouter.validate: check again against the catalog ─▶ CommandRejected if invalid
+       └─ ResponseGenerator ─▶ reply text
+  ─▶ CommandCreated | CommandNeedsClarification | CommandUnsupported | CommandRejected
+       ├─▶ MainWindow (Home card + history, Advanced details)
+       └─▶ AuditService (intent, status, app id; never the words)
+"Stop listening" ─▶ ActivationService.sleep()  (the only effect, inside the assistant)
+```
+
+The catalog (`config/commands.toml` + `BUILT_IN_INTENTS`) is the allowlist. Nothing in Phase 4
+executes; the `EXECUTING` state is not used.
+
+### Future execution flow (Phase 5 design)
+
+```
+CommandCreated(READY) ─▶ executor validates the command AGAIN ─▶ registry lookup (allowlist)
+    ─▶ requires confirmation? ─▶ confirmation dialog / voice "yes"
+    ─▶ StateManager: ACTIVE ─▶ EXECUTING ─▶ automation adapter ─▶ ACTIVE
+    ─▶ CommandCompleted / CommandFailed ─▶ audit (+ spoken feedback later)
 ```
 
 ## 6. Persistence and privacy

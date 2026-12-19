@@ -105,6 +105,33 @@ pytest -s                       # show print() output
 * Real models: `tests/integration/test_real_speech_models.py` synthesises speech with Windows
   text-to-speech and skips itself if the models are not downloaded.
 
+### Testing command understanding (Phase 4)
+
+* Most tests need no microphone: give the interpreter typed text.
+  `CommandInterpreter(load_command_catalog(path)).interpret("Open Chrome")` returns an
+  `Interpretation`; check `.command.intent`, `.status`, `.target`, `.parameters`.
+* The main specification is the `PHRASES` table in `tests/unit/test_command_interpreter.py`.
+  Add a row for every new wording or intent.
+* For follow-ups, pass a `ConversationContext`, and call `context.remember(result, reply)`
+  after each sentence. That is what the router does. For expiry, use a fake clock:
+  `ConversationContext(30, clock=fake)`.
+* End to end: `make_rig(tmp_path, wake_engine=False)`, then `rig.speak(text="Open Chrome.")`.
+  The fake speech model "hears" the text. Wait for the `CommandEvent` before speaking the next
+  sentence, because the text is read when the recording is transcribed (see `say()` in
+  `tests/integration/test_phase4_command_pipeline.py`).
+* Test fixtures copy the real `config/commands.toml` (`tests/conftest.py::copy_command_catalog`),
+  so the shipped phrases are what is tested.
+
+### Adding an application, phrase or intent
+
+* **An application or a phrase:** edit `config/commands.toml` only (see
+  `docs/PHASE_4_COMMAND_UNDERSTANDING.md`, section 10). Add a test row.
+* **An intent:** add it to `Intent`, then `BUILT_IN_INTENTS`, then phrases in
+  `commands.toml`, then test rows. A new parameter name also goes into `PARAMETER_NAMES` and
+  `CommandRouter.validate`.
+* **Never** put program paths, shell commands or code in the catalog. The builder refuses
+  unknown keys, and Phase 5 maps registry ids to programs in code.
+
 ### Adding a speech or speaker model
 
 1. Implement `SpeechTranscriber` (`app/core/interfaces/speech_recognition.py`) or an `Embedder`

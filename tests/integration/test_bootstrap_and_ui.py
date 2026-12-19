@@ -70,6 +70,11 @@ def test_main_window_reflects_state_changes(project_root: Path) -> None:
     assert "STANDBY" in window.state_indicator.text
     assert [window.tabs.tabText(i) for i in range(window.tabs.count())] == ["Home", "Advanced"]
     assert window.tabs.currentIndex() == 0                   # opens on the simple Home tab
+    # The window can be made small (the tabs scroll): it must fit a scaled laptop screen.
+    assert window.minimumSizeHint().height() <= 480, window.minimumSizeHint()
+    assert window.minimumSizeHint().width() <= 900, window.minimumSizeHint()
+    screen = window.screen().availableGeometry()
+    assert window.height() <= screen.height() and window.width() <= screen.width()
     assert window.sim_wake_button.isEnabled()
     assert not window.sleep_button.isEnabled() and window.sleep_button.isHidden()
     assert window.resume_button.isHidden()                   # only shown when it can be used

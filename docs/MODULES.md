@@ -149,19 +149,68 @@ Phase 3 added:
   Quit). The microphone status, mic button, Sleep / Resume (shown only when usable), help and
   EMERGENCY STOP sit outside the tabs, so they are always visible.
 
+Phase 4 added:
+* on Home, the last-command card (reply, status, "NOT EXECUTED") and the history: each row
+  shows what was said and what was understood;
+* on Advanced, the "Command understanding" box: transcript, intent, target, parameters,
+  confidence, status, confirmation, execution.
+
+All text from speech is shown as plain text (never interpreted as formatting).
+
+---
+
+## Implemented in Phase 4 (command understanding, no execution)
+
+### `app/domain/models/command.py`: ✅ Phase 4
+`Intent` (25 intents + `UNKNOWN`), `CommandStatus`, `TargetKind`, `Direction`, `Target` and
+`StructuredCommand`. Frozen dataclasses, validated on creation: known parameter names only
+(`query`, `url`, `direction`); short plain text; `https://` + domain URLs only; registry ids
+(never paths) for targets; status consistent with the rest. No dependency on Qt, audio or the OS.
+
+### `app/domain/events/command_events.py`: ✅ Phase 4
+`CommandCreated`, `CommandNeedsClarification`, `CommandUnsupported`, `CommandRejected`. All
+carry the command, the transcript (for the window only), the reply, the action text,
+`handled_internally`, and `executed=False`.
+
+### `app/application/command_understanding/`: ✅ Phase 4
+| File | Responsibility | Input → Output |
+|---|---|---|
+| `catalog.py` | Fixed rules per intent (`BUILT_IN_INTENTS`); phrase-template compiler | `"open [a] new tab"` → regular expression |
+| `catalog_builder.py` | Checks the catalog data; sensitive intents cannot lose confirmation | dict (from TOML) → `CommandCatalog` |
+| `normalizer.py` | Lower case, contractions, "dot com", punctuation, filler words | "Can you open Chrome?" → "open chrome" |
+| `entity_resolver.py` | Names → known application/website: exact, close (≥ 0.85), ambiguous, pointer word, unknown, domain | "crome" → Google Chrome (0.91) |
+| `interpreter.py` | Matches templates, fills slots, ranks candidates, detects ambiguity, uses answers to open questions | text (+ context) → `Interpretation` |
+| `context.py` | Last application, open question, last reply; expires after 30 s; thread-safe | interpretations → follow-up facts |
+| `responses.py` | Local reply templates | `Interpretation` → "I understood: Launch Google Chrome." |
+
+Dependencies: standard library only (`re`, `difflib`, `unicodedata`, `dataclasses`). Talks to:
+nothing. It is a pure library used by the command router.
+
+### `app/application/services/command_router.py`: ✅ Phase 4
+The command router planned since Phase 1 (ADR-009), built for understanding only.
+* Input: `SpeechRecognized`. Also subscribes to `StateChanged` and `EmergencyStopRequested`
+  to clear the context.
+* It rejects input outside ACTIVE, and speaker scores below the threshold. It interprets the
+  text, validates the command again against the catalog, and publishes one command event.
+* The only effect: "Stop listening" calls `ActivationService.sleep()`. **It executes nothing on
+  the computer.**
+
+### `app/infrastructure/configuration/command_catalog_loader.py` + `config/commands.toml`: ✅ Phase 4
+Reads the TOML file. Mistakes become a `ConfigurationError` naming the file and the problem.
+
 ---
 
 ## Planned modules
 
-### `app/voice/` extensions: ⏳ next phases
+### `app/voice/` extensions: ⏳ later
 | | |
 |---|---|
-| Responsibility | Turn `SpeechRecognized` text into `CommandRequested` (allowlist); TTS feedback (Piper); anti-spoofing |
-| Input | `SpeechRecognized` (Phase 3) |
-| Output | `CommandRequested(text)`, spoken feedback |
+| Responsibility | TTS feedback (Piper) for command replies; anti-spoofing |
+| Input | command events (Phase 4), recordings |
+| Output | spoken feedback |
 | Talks to | event bus only. **Never** controls Chrome or the OS directly |
 
-### `app/security/`: ⏳ Phase 3–4
+### `app/security/`: ⏳ Phase 5 and later
 | | |
 |---|---|
 | Responsibility | Command allowlist policy, confirmation rules, pairing tokens, speaker enrollment storage |
@@ -170,16 +219,16 @@ Phase 3 added:
 | Dependencies | `secrets`, `hmac` (stdlib), database |
 | Talks to | command router, phone pairing server |
 
-### `app/core/command_router.py` + command registry: ⏳ Phase 3
+### Command execution: ⏳ Phase 5
 | | |
 |---|---|
-| Responsibility | Map `CommandRequested` → an **allowlisted** command object; enforce state + confirmation |
-| Input | `CommandRequested` events (from voice, gestures, UI) |
+| Responsibility | Take `CommandCreated` (READY, or REQUIRES_CONFIRMATION after a "yes"), validate it **again**, map registry ids to real programs, run it in the EXECUTING state |
+| Input | Phase 4 command events (never raw text) |
 | Output | calls to automation/browser adapters; `CommandCompleted` / `CommandFailed` |
 | Dependencies | core, security |
 | Talks to | automation, browser, state manager |
 
-### `app/automation/`: ⏳ Phase 3
+### `app/automation/`: ⏳ Phase 5
 | | |
 |---|---|
 | Responsibility | Launch/focus/close allowlisted apps; mouse & keyboard actions |
@@ -188,7 +237,7 @@ Phase 3 added:
 | Dependencies | PyAutoGUI, pywinauto (behind a `DesktopAutomation` interface for other OSes) |
 | Talks to | called only by the command router |
 
-### `app/integrations/phone_server` + `phone-camera/`: ⏳ Phase 4
+### `app/integrations/phone_server` + `phone-camera/`: ⏳ later
 | | |
 |---|---|
 | Responsibility | Local FastAPI server; QR pairing with expiring one-time token; WebRTC video from phone browser |
@@ -197,18 +246,18 @@ Phase 3 added:
 | Dependencies | FastAPI, uvicorn, aiortc (WebRTC), qrcode |
 | Talks to | security (tokens), camera module, event bus |
 
-### `app/camera/`: ⏳ Phase 4
+### `app/camera/`: ⏳ later
 Frame source abstraction (`FrameSource` interface: phone stream, local webcam, video file
 for tests). Output: frames to vision. **Never** triggers actions.
 
-### `app/vision/`: ⏳ Phase 5
+### `app/vision/`: ⏳ later
 MediaPipe hand landmarks from frames. Output: `HandLandmarksDetected` (numbers only, no images stored).
 
-### `app/gestures/`: ⏳ Phase 5
+### `app/gestures/`: ⏳ later
 Pure Python: interpret landmark sequences as gestures (swipe, pinch, point). Output:
-`GestureRecognized` → the command router decides what it means. Highly unit-testable with recorded landmark fixtures.
+`GestureRecognized` → the command router decides what it means (it can reuse the Phase 4 command model). Highly unit-testable with recorded landmark fixtures.
 
-### `app/browser/` + `chrome-extension/`: ⏳ Phase 6
+### `app/browser/` + `chrome-extension/`: ⏳ later
 | | |
 |---|---|
 | Responsibility | Tab next/previous/close/open via a Chrome extension |

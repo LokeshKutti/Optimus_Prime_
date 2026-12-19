@@ -1,4 +1,11 @@
 from app.domain.events.base import Event
+from app.domain.events.command_events import (
+    CommandCreated,
+    CommandEvent,
+    CommandNeedsClarification,
+    CommandRejected,
+    CommandUnsupported,
+)
 from app.domain.events.system_events import (
     ActivationPhraseDetected,
     AssistantActivated,
@@ -29,6 +36,11 @@ from app.domain.events.voice_events import (
 __all__ = [
     "ActivationPhraseDetected",
     "AssistantActivated",
+    "CommandCreated",
+    "CommandEvent",
+    "CommandNeedsClarification",
+    "CommandRejected",
+    "CommandUnsupported",
     "EmergencyStopRequested",
     "ErrorOccurred",
     "Event",

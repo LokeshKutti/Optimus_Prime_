@@ -140,7 +140,8 @@ class SpeechRecognitionStarted(Event):
 
 @dataclass(frozen=True, kw_only=True)
 class SpeechRecognized(Event):
-    """A final transcript. Displayed only: NOTHING is executed in Phase 3.
+    """A final transcript of a verified speaker. NOTHING is executed: the Phase 4 command
+    router only turns it into a structured command.
 
     ``speaker_score`` is None when the per-sentence speaker check did not run
     (only possible in the developer "simulated" verification mode).

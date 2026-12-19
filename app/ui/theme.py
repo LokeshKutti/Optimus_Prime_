@@ -46,7 +46,10 @@ QPushButton#emergencyStop {
 QPushButton#emergencyStop:hover:enabled { background-color: #d32f26; }
 QPushButton#emergencyStop:disabled { background-color: #3a1f1f; border-color: #5a2a2a; color: #8a6a6a; }
 QListWidget { background-color: #0b0d12; border: 1px solid #2a3040; border-radius: 6px; font-family: Consolas; font-size: 9pt; }
-QListWidget#transcripts { font-family: "Segoe UI"; font-size: 11pt; color: #7fe3ff; }
+QListWidget#transcripts { font-family: "Segoe UI"; font-size: 11pt; color: #b5efff; }
+QListWidget#transcripts::item { padding: 3px 2px; }
+QLabel#notExecuted { color: #e0a526; font-weight: 600; }
+QScrollArea { border: none; background: transparent; }
 QStatusBar { color: #9aa4b8; }
 QTabWidget::pane { border: 1px solid #2a3040; border-radius: 8px; top: -1px; }
 QTabBar::tab {

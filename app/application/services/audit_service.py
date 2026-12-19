@@ -1,6 +1,8 @@
 """Writes important events to the audit trail.
 
 Only small text descriptions are stored, never audio, transcripts, images or video.
+For commands (Phase 4): the intent, status, target registry id and confidence, never
+the spoken words, the search words or the website address.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from app.core.errors import OptimusError
 from app.core.event_bus import EventBus
 from app.core.interfaces.audit import AuditEntry, AuditRepository
 from app.domain.events.base import Event
+from app.domain.events.command_events import CommandEvent
 from app.domain.events.system_events import (
     EmergencyStopRequested,
     ErrorOccurred,
@@ -49,6 +52,15 @@ def _describe(event: Event) -> tuple[str, str] | None:
     if isinstance(event, SpeechEngineStatusChanged):
         return "voice", f"{event.component} model available={event.available}: {event.message}"
     # SpeechRecognized is deliberately NOT audited: transcripts are private.
+    if isinstance(event, CommandEvent):
+        command = event.command
+        target = command.target
+        # Websites and searches are private: only the kind of target is recorded.
+        named = target is not None and target.kind.value == "application"
+        where = (target.id if named else target.kind.value) if target is not None else "-"
+        return "command", (f"{command.status.value} {command.intent.value} target={where} "
+                           f"confidence={command.confidence:.2f} confirmation={command.requires_confirmation} "
+                           f"executed={event.executed}")
     if isinstance(event, MicrophoneStatusChanged):
         # Privacy trail: when the microphone was opened/closed (never the audio itself).
         return "privacy", f"microphone {event.status.value}: {event.message}"

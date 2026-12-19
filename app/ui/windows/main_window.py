@@ -32,6 +32,7 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QCloseEvent, QKeySequence, QShortcut, QShowEvent
 from PySide6.QtWidgets import (
     QApplication,
+    QListWidgetItem,
     QFormLayout,
     QFrame,
     QGroupBox,
@@ -41,6 +42,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QTabWidget,
     QVBoxLayout,
     QWidget,
@@ -52,6 +54,7 @@ from app.core.errors import OptimusError
 from app.core.interfaces.voice_control import MicrophoneControl
 from app.core.state_manager import StateManager
 from app.domain.events.base import Event
+from app.domain.events.command_events import CommandEvent
 from app.domain.events.system_events import (
     ActivationPhraseDetected,
     ErrorOccurred,
@@ -76,6 +79,7 @@ from app.domain.events.voice_events import (
     WakeWordScoreUpdated,
 )
 from app.domain.models.app_state import AppState
+from app.domain.models.command import CommandStatus
 from app.domain.models.voice import ListeningMode, MicrophoneStatus, PhraseId
 from app.infrastructure.configuration.settings import WHISPER_MODELS, Settings
 from app.integrations.simulated_voice import SimulatedVoiceInput
@@ -124,6 +128,31 @@ _MIC_WORDS: dict[MicrophoneStatus, str] = {
     MicrophoneStatus.STOPPED: "off",
 }
 
+# How a command's status is shown on the Home tab (plain words + colour).
+_COMMAND_STATUS: dict[CommandStatus, tuple[str, str]] = {
+    CommandStatus.READY: ("UNDERSTOOD", STATE_COLORS[AppState.ACTIVE]),
+    CommandStatus.REQUIRES_CONFIRMATION: ("UNDERSTOOD · NEEDS CONFIRMATION", STATE_COLORS[AppState.INTERFACE_READY]),
+    CommandStatus.NEEDS_CLARIFICATION: ("WAITING FOR YOUR ANSWER", STATE_COLORS[AppState.AUTHENTICATING]),
+    CommandStatus.UNSUPPORTED: ("NOT SUPPORTED", INDICATOR_OFF),
+    CommandStatus.REJECTED: ("REJECTED", STATE_COLORS[AppState.SUSPENDED]),
+}
+NOT_EXECUTED = "NOT EXECUTED: running commands comes in Phase 5"
+
+# Window sizing. The content scrolls inside the tabs, so the window itself can be small.
+MIN_WINDOW_WIDTH = 560
+MIN_WINDOW_HEIGHT = 420
+VISUALIZER_MAX_HEIGHT = 380
+TRANSCRIPT_MIN_HEIGHT = 60   # two rows; the list grows with the window
+
+
+def _scrollable(page: QWidget) -> QScrollArea:
+    """Put a tab page in a scroll area: a small window scrolls instead of refusing to shrink."""
+    area = QScrollArea()
+    area.setWidgetResizable(True)          # the page fills the area when there is room
+    area.setFrameShape(QFrame.Shape.NoFrame)
+    area.setWidget(page)
+    return area
+
 # Events shown as rows in the event log (score updates arrive several times a second).
 _QUIET_EVENTS = (WakeWordScoreUpdated, SpeechActivityChanged)
 
@@ -171,8 +200,10 @@ class MainWindow(QMainWindow):
         }
 
         self.setWindowTitle(settings.app.name)
-        self.resize(settings.ui.window_width, settings.ui.window_height)
         self.setCentralWidget(self._build_body())
+        # The tab pages scroll, so the window can be made small (or fit a scaled laptop screen).
+        self.setMinimumSize(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT)
+        self.resize(*self._fitting_size(settings.ui.window_width, settings.ui.window_height))
         self.statusBar().showMessage("Ready")
 
         self._announcement_timer = QTimer(self)
@@ -199,6 +230,19 @@ class MainWindow(QMainWindow):
         self._hide_on_close = True
         self._on_hidden_to_tray = on_hidden
 
+    def _fitting_size(self, width: int, height: int) -> tuple[int, int]:
+        """The configured size, made smaller if the screen (after display scaling) is smaller.
+
+        A window taller than the screen cannot be dragged or resized properly on Windows.
+        """
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return width, height
+        room = screen.availableGeometry()
+        frame = 40  # title bar and borders, drawn by Windows outside the window's own size
+        return (max(MIN_WINDOW_WIDTH, min(width, room.width() - 16)),
+                max(MIN_WINDOW_HEIGHT, min(height, room.height() - frame)))
+
     # --------------------------------------------------------------- layout
 
     def _build_body(self) -> QWidget:
@@ -222,8 +266,8 @@ class MainWindow(QMainWindow):
         layout.addLayout(header)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_home_page(), "Home")
-        self.tabs.addTab(self._build_advanced_page(), "Advanced")
+        self.tabs.addTab(_scrollable(self._build_home_page()), "Home")
+        self.tabs.addTab(_scrollable(self._build_advanced_page()), "Advanced")
         layout.addWidget(self.tabs, stretch=1)
 
         # Footer: always visible, whatever tab is open.
@@ -269,6 +313,9 @@ class MainWindow(QMainWindow):
         self.problem_label.setObjectName("errorText")
         self.problem_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.problem_label.setWordWrap(True)
+        self.problem_label.setVisible(False)
+        # The circle may grow, but not without limit: extra height goes to the history below.
+        self.visualizer.setMaximumHeight(VISUALIZER_MAX_HEIGHT)
         layout.addWidget(self.visualizer, stretch=1)
         layout.addWidget(self.announcement_label)
         layout.addWidget(self.hint_label)
@@ -295,17 +342,36 @@ class MainWindow(QMainWindow):
         layout.addWidget(card)
 
         # What was heard
-        box = QGroupBox("What you said · shown only, nothing is opened yet")
+        box = QGroupBox("What you said · understood, but nothing is run yet")
         said = QVBoxLayout(box)
         self.feedback_label = QLabel("")
         self.feedback_label.setObjectName("hint")
         self.feedback_label.setWordWrap(True)
+        # The last command: what was understood, its status, and that it was not executed.
+        self.command_card = QFrame()
+        self.command_card.setObjectName("card")
+        card = QVBoxLayout(self.command_card)
+        self.command_response_label = QLabel("")
+        self.command_response_label.setObjectName("cardTitle")
+        self.command_response_label.setTextFormat(Qt.TextFormat.PlainText)  # never interpret spoken text
+        self.command_response_label.setWordWrap(True)
+        self.command_status_label = QLabel("")
+        self.command_status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.command_execution_label = QLabel("")
+        self.command_execution_label.setObjectName("notExecuted")
+        self.command_execution_label.setTextFormat(Qt.TextFormat.PlainText)
+        for label in (self.command_response_label, self.command_status_label, self.command_execution_label):
+            card.addWidget(label)
+        self.command_card.setVisible(False)  # appears with the first command
         self.transcript_list = QListWidget()
         self.transcript_list.setObjectName("transcripts")
-        self.transcript_list.setMaximumHeight(110)
+        self.transcript_list.setMinimumHeight(TRANSCRIPT_MIN_HEIGHT)  # grows when the window is bigger
+        self.transcript_list.setToolTip("Commands of this session (kept in memory only, never saved)")
+        self._last_transcript_item: QListWidgetItem | None = None
         said.addWidget(self.feedback_label)
-        said.addWidget(self.transcript_list)
-        layout.addWidget(box)
+        said.addWidget(self.command_card)
+        said.addWidget(self.transcript_list, stretch=1)
+        layout.addWidget(box, stretch=1)
         return page
 
     def _build_advanced_page(self) -> QWidget:
@@ -321,6 +387,14 @@ class MainWindow(QMainWindow):
         self.speech_status_label.setWordWrap(True)
         speech.addWidget(self.speech_status_label)
         centre.addWidget(speech_box)
+        command_box = QGroupBox("Command understanding (last command)")
+        command = QVBoxLayout(command_box)
+        self.command_details_label = QLabel("No command yet.")
+        self.command_details_label.setTextFormat(Qt.TextFormat.PlainText)
+        self.command_details_label.setWordWrap(True)
+        self.command_details_label.setStyleSheet("font-family: Consolas; font-size: 9pt;")
+        command.addWidget(self.command_details_label)
+        centre.addWidget(command_box)
         log_box = QGroupBox("Event log")
         log = QVBoxLayout(log_box)
         self.event_log = QListWidget()
@@ -370,7 +444,7 @@ class MainWindow(QMainWindow):
         self.speaker_indicator.set_status("not checked", INDICATOR_OFF)
         self.speech_indicator.set_status("starting...", INDICATOR_OFF)
         self.last_phrase_indicator.set_status("none yet", INDICATOR_OFF)
-        self.camera_indicator.set_status("disconnected (phone camera: Phase 4)", INDICATOR_OFF)
+        self.camera_indicator.set_status("disconnected (phone camera: a later phase)", INDICATOR_OFF)
         self.level_meter = LevelMeter()
         self.error_label = QLabel("")
         self.error_label.setObjectName("errorText")
@@ -585,6 +659,8 @@ class MainWindow(QMainWindow):
             who = f" ({event.speaker_name})" if event.speaker_name else ""
             self._add_transcript(f"Recognized{who}: {event.text}")
             self.feedback_label.setText("Listening… say another instruction.")
+        elif isinstance(event, CommandEvent):
+            self._apply_command(event)
         elif isinstance(event, SpeechRecognitionFailed):
             self.speech_status_label.setText(event.reason)
             self.feedback_label.setText(event.reason)
@@ -616,6 +692,7 @@ class MainWindow(QMainWindow):
         """Problems are shown on both tabs: details in Advanced, a short line on Home."""
         self.error_label.setText(text)
         self.problem_label.setText(text)
+        self.problem_label.setVisible(bool(text))  # no empty gap on Home when all is well
 
     def _show_listening_mode(self) -> None:
         mode = self._listening_mode
@@ -648,8 +725,54 @@ class MainWindow(QMainWindow):
     def _add_transcript(self, text: str) -> None:
         """Transcripts live only in this widget (memory): never saved to disk."""
         self.transcript_list.insertItem(0, f"{datetime.now():%H:%M:%S}  {text}")
+        self._last_transcript_item = self.transcript_list.item(0)
         while self.transcript_list.count() > _MAX_TRANSCRIPTS:
             self.transcript_list.takeItem(self.transcript_list.count() - 1)
+
+    def _apply_command(self, event: CommandEvent) -> None:
+        """Show what was understood. Phase 4 never executes anything: the window says so."""
+        command = event.command
+        words, color = _COMMAND_STATUS[command.status]
+        if event.handled_internally:
+            words, execution = "DONE BY THE ASSISTANT", "Handled inside the assistant (nothing outside it was touched)"
+        elif command.is_complete:
+            execution = NOT_EXECUTED
+        else:
+            execution = ""
+        self.command_response_label.setText(event.response)
+        self.command_status_label.setText(f"● {words}")
+        self.command_status_label.setStyleSheet(f"color: {color}; font-weight: 700;")
+        self.command_execution_label.setText(execution)
+        self.command_execution_label.setVisible(bool(execution))
+        self.command_card.setVisible(True)
+
+        summary = event.action or event.response
+        row = self._last_transcript_item
+        if row is not None and row.listWidget() is self.transcript_list:
+            row.setText(f"{row.text()}  →  {summary} · {command.status.value}")
+        elif event.transcript:
+            self._add_transcript(f"“{event.transcript}”  →  {summary} · {command.status.value}")
+        self._last_transcript_item = None
+
+        target = command.target
+        target_text = (f"{target.kind.value} {target.id} ({target.name})".replace(" ()", "")
+                       if target is not None else "none")
+        if command.alternatives:
+            target_text += " | could be: " + ", ".join(t.name for t in command.alternatives)
+        lines = [
+            f"TRANSCRIPT:    “{event.transcript}”",
+            f"INTENT:        {command.intent.value}",
+            f"TARGET:        {target_text}",
+            f"PARAMETERS:    {dict(command.parameters) or '{}'}",
+            f"CONFIDENCE:    {command.confidence:.2f} (rule score)",
+            f"STATUS:        {command.status.value}" + (f" (missing: {', '.join(command.missing)})"
+                                                       if command.missing else ""),
+            f"CONFIRMATION:  {'required' if command.requires_confirmation else 'not required'}",
+            "EXECUTION:     " + ("handled inside the assistant" if event.handled_internally
+                                 else "NOT EXECUTED: PHASE 5 REQUIRED"),
+            f"RESPONSE:      {event.response}",
+        ]
+        self.command_details_label.setText("\n".join(lines))
 
     def _apply_engine_status(self, event: VoiceEngineStatusChanged) -> None:
         self._voice_available = event.available

@@ -4,7 +4,13 @@ A **local-first** desktop assistant for Windows that will let you control your c
 with your voice, your enrolled speaker identity, and hand gestures captured by your
 smartphone camera. No cloud LLMs, paid APIs, or subscriptions are required.
 
-> **Current status: Phase 3 (Speaker verification & speech-to-text).**
+> **Current status: Phase 4 (Command understanding).**
+> * **Commands are understood, not executed:** "Open Chrome", "Search for Python tutorials",
+>   "Move this tab to the left" become structured commands (intent, target, parameters,
+>   status), shown in the window as *"NOT EXECUTED: Phase 5"*. Missing or ambiguous details get
+>   a question ("Which application?"); "Close it" remembers the last app for 30 s; closing apps
+>   and locking the screen are flagged as needing confirmation
+>   ([Phase 4 guide](docs/PHASE_4_COMMAND_UNDERSTANDING.md)).
 > * **Say "Optimus Prime, roll on":** the phrases are heard by the local speech model, and
 >   the same recording verifies your voice (SpeechBrain). No extra sentence; no bypass.
 > * **Named voice profiles:** the first person enrolled is the owner; only the verified owner
@@ -15,7 +21,7 @@ smartphone camera. No cloud LLMs, paid APIs, or subscriptions are required.
 >   needed** ([manual test](docs/PHASE_3_SPEAKER_VERIFICATION_AND_STT.md#13-manual-microphone-test-with-your-voice)).
 > * Trained wake-word models are optional ([how](docs/PHASE_2_VOICE_ACTIVATION.md#5-custom-phrase-training)):
 >   lighter on the CPU than speech recognition.
-> * **Not implemented yet:** commands, camera, gestures and Chrome control.
+> * **Not implemented yet:** executing commands, camera, gestures and Chrome control.
 
 ---
 
@@ -33,12 +39,13 @@ smartphone camera. No cloud LLMs, paid APIs, or subscriptions are required.
 | Named voice profiles (owner / members), encrypted (DPAPI), Voice profiles window | ✅ Phase 3 |
 | Speaker verification on the "ROLL ON" recording; every ACTIVE instruction checked | ✅ Phase 3 (calibrate with your voice) |
 | Speech-to-text (faster-whisper, local CPU), transcripts shown in the UI | ✅ Phase 3 (display only) |
+| Command understanding: intents, apps, search words, clarification questions, follow-ups | ✅ Phase 4 (understood, not executed) |
+| Executing commands: app launching, window/tab/system actions, confirmations | ⏳ Phase 5 |
 | Anti-spoofing (recordings / cloned voices) | ⏳ later |
-| Allowlisted command registry, app launching, desktop automation | ⏳ Phase 4+ |
 | Voice responses (TTS) | ⏳ later |
-| Smartphone camera via QR pairing + WebRTC | ⏳ Phase 4 |
-| Hand/finger gesture recognition | ⏳ Phase 5 |
-| Chrome tab control via extension | ⏳ Phase 6 |
+| Smartphone camera via QR pairing + WebRTC | ⏳ later (Phase 6 planned) |
+| Hand/finger gesture recognition | ⏳ later (Phase 7 planned) |
+| Chrome tab control via extension | ⏳ later (Phase 8 planned) |
 
 ## Technology stack
 
@@ -55,12 +62,13 @@ smartphone camera. No cloud LLMs, paid APIs, or subscriptions are required.
 | Speech-to-text | faster-whisper 1.2 (CTranslate2, int8 CPU) | Phase 3 |
 | Speaker verification | SpeechBrain 1.1 ECAPA (PyTorch CPU) | Phase 3 |
 | Profile encryption | Windows DPAPI (ctypes, no extra package) | Phase 3 |
-| Text-to-speech | Piper | Phase 3 |
-| Desktop automation | PyAutoGUI, pywinauto | Phase 3 |
-| Local API / realtime | FastAPI, WebSocket | Phase 4 |
-| Phone camera | WebRTC, `qrcode` | Phase 4 |
-| Vision | OpenCV, MediaPipe | Phase 5 |
-| Browser | Chrome Extension (JavaScript) | Phase 6 |
+| Command understanding | rule-based: phrase templates (`re`), name matching (`difflib`), frozen dataclasses; no new package | Phase 4 |
+| Desktop automation | to be chosen (e.g. pywinauto) | Phase 5 (planned) |
+| Text-to-speech | Piper | later |
+| Local API / realtime | FastAPI, WebSocket | later |
+| Phone camera | WebRTC, `qrcode` | later |
+| Vision | OpenCV, MediaPipe | later |
+| Browser | Chrome Extension (JavaScript) | later |
 
 Dependencies are added **only when their phase starts**. See
 [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md) for licensing notes.
@@ -131,7 +139,8 @@ for enrollment, verification and speech-to-text.
 
 1. Say "Optimus Prime, roll on" → IDENTITY VERIFIED: your name → ACTIVE
    (or say "Optimus Prime", then "Roll on", separately).
-2. Say an instruction ("Open Chrome"). It appears as "Recognized (name): …" (nothing is executed).
+2. Say an instruction ("Open Chrome"). The window shows what was understood, *"I understood:
+   Launch Google Chrome."*, marked **NOT EXECUTED** (running commands is Phase 5).
 3. **EMERGENCY STOP** (or `Ctrl+Shift+X`) → SUSPENDED. Press *Resume* to return to STANDBY.
 
 The window has two tabs:
@@ -174,11 +183,9 @@ language and speaker threshold to `config/settings.local.toml`.
 |---|---|
 | 2 ✅ | Microphone capture, wake-word engine, two-stage voice activation (custom models: train) |
 | 3 ✅ | Phrases by speech, named voice profiles, speaker verification (SpeechBrain), speech-to-text (faster-whisper), transcripts in the UI (no execution) |
-| next | Allowlisted command registry with confirmations, app launching, TTS feedback, anti-spoofing |
-| 4 | FastAPI + WebSocket local server, QR pairing with expiring tokens, WebRTC phone camera |
-| 5 | MediaPipe hand tracking, gesture interpretation, mouse/keyboard mapping |
-| 6 | Chrome extension and tab control |
-| 7 | Settings editor, packaging (installer), cross-platform adapters |
+| 4 ✅ | Command understanding: allowlisted intent catalog, entity extraction, clarification, conversation context, command router (no execution) |
+| 5 | Executing commands: app launching, window/tab/system actions, confirmation dialog, second validation |
+| later | Phone camera (local server, QR pairing, WebRTC), gestures (MediaPipe), Chrome extension, TTS, anti-spoofing, packaging. Numbering is decided when each phase starts. |
 
 ## Documentation
 
@@ -188,3 +195,4 @@ language and speaker threshold to `config/settings.local.toml`.
 - [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md): why things are the way they are
 - [docs/PHASE_2_VOICE_ACTIVATION.md](docs/PHASE_2_VOICE_ACTIVATION.md): voice pipeline, model training, microphone setup, manual tests
 - [docs/PHASE_3_SPEAKER_VERIFICATION_AND_STT.md](docs/PHASE_3_SPEAKER_VERIFICATION_AND_STT.md): enrollment, verification, faster-whisper, privacy limits, manual voice test
+- [docs/PHASE_4_COMMAND_UNDERSTANDING.md](docs/PHASE_4_COMMAND_UNDERSTANDING.md): intents, entities, context, security boundaries, adding apps and intents, manual test

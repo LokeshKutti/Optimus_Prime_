@@ -71,7 +71,7 @@ confirmation), and store only embeddings, not raw enrollment audio.
 **Consequences.** Recordings or voice clones can fool it. Sensitive commands rely on
 confirmation and the allowlist as additional layers.
 
-## ADR-009: Allowlisted command registry (planned, Phase 3)
+## ADR-009: Allowlisted command registry (planned in Phase 1; understanding built in Phase 4, ADR-033)
 **Decision.** Voice or gesture input never reaches a shell. Text is mapped to a registered
 command object with typed parameters. Each command declares whether it needs confirmation
 and in which states it may run. `subprocess` with `shell=True` is forbidden.
@@ -241,7 +241,7 @@ the threshold applies to the best match.
 **Context.** On a real microphone, 1.1–1.6 s instructions scored 0.07–0.64 against a profile
 built from 5 long sentences (threshold 0.45), so many were rejected.
 **Decision.**
-* The enrollment script has 12 recordings: the activation phrase (4), six short commands and
+* The enrollment script has 12 recordings (17 since Phase 4, which added five closing/tab commands): the activation phrase (4), six short commands and
   two sentences. Short recordings have their own consistency bar (0.35; long 0.5).
   Measured: the enrolled voice's lowest score on unseen short commands rose from 0.55 to 0.64;
   other voices stayed ≤ 0.42.
@@ -249,6 +249,61 @@ built from 5 long sentences (threshold 0.45), so many were rejected.
   an unverified voice.
 * `speech_recognition.vocabulary` is passed as hotwords. Example phrases ("Open Chrome.") work;
   bare names did not at fast speech ("Open Crowe").
+
+## ADR-033: Rule-based command understanding; the catalog is the allowlist (Phase 4)
+**Context.** Instructions are short and come from a fixed set of things the assistant may
+ever do. The project avoids cloud services and heavy dependencies.
+**Decision.**
+* Phrase templates (`open [a] new tab`, `(launch|start) {app}`) are compiled to escaped regular
+  expressions.
+* Names are matched against a registry (`difflib`, at least 0.85 similarity).
+* The best candidate is chosen by completeness, then the number of fixed words, then catalog
+  order. Equal complete meanings make the sentence ambiguous, and the assistant asks.
+* The intents' structure is in code (`BUILT_IN_INTENTS`). The words (phrases, aliases, fillers)
+  are in `config/commands.toml`.
+**Why.**
+* It is predictable and explainable: every result can be traced to one phrase.
+* It is fast (about 0.16 ms per sentence) and needs no new package.
+* It can only produce intents from the list.
+**Trade-off.** Wording that no template covers is UNSUPPORTED. A local model could be added
+later as a fallback, behind the same validation.
+**Rejected:**
+* spaCy/Rasa: heavy, and needs training data the project doesn't have;
+* a language model: not needed for the MVP, and less predictable.
+
+## ADR-034: Frozen dataclasses for the command model, not Pydantic (Phase 4)
+**Decision.** `StructuredCommand` and `Target` are frozen dataclasses with enums, validated in
+`__post_init__`. Parameters are stored read-only (`MappingProxyType`).
+**Why.**
+* One style across the project (settings and events are dataclasses).
+* No new dependency (Pydantic was not installed).
+* The model stays in the domain layer, which imports nothing.
+
+## ADR-035: Understanding is not permission; the router validates again (Phase 4)
+**Decision.**
+* The router rejects text outside ACTIVE, and text without a speaker score at or above the
+  threshold. That covers `verify_each_utterance = false`; the only exception is `simulated`.
+* It then checks every command again against the catalog before publishing.
+* Phase 5 must validate once more before executing.
+* Sensitive intents (close application, lock screen) are REQUIRES_CONFIRMATION. The catalog
+  can add confirmation to other intents, but never remove it from these.
+
+## ADR-036: Assistant-control intents act inside the assistant; ask only for missing information (Phase 4)
+**Decision.**
+* "Stop listening" puts the assistant to sleep (like the Sleep button).
+* "Cancel", "Repeat", "Help", "Status" and "List applications" only reply.
+* Nothing outside the assistant is touched in Phase 4.
+* A clarification question is asked only when required information is missing or ambiguous;
+  a complete search is not questioned further.
+* The conversation context keeps the last application, the open question and the last reply
+  for 30 s. It is cleared when leaving ACTIVE, and it never overrides a complete new instruction.
+
+## ADR-037: Roadmap renumbered by the Phase 4 specification
+**Decision.**
+* Phase 4 = command understanding; Phase 5 = command execution.
+* The camera, gestures and Chrome extension, earlier planned as Phases 4–6, move later. Their
+  numbers are decided when they start.
+* Documents written before this say "Phase 4/5/6" for those features. They are kept as history.
 
 ---
 

@@ -90,4 +90,14 @@ def project_root(tmp_path: Path) -> Path:
     (tmp_path / "config" / "settings.toml").write_text(
         '[app]\nname = "TEST PRIME"\n[logging]\nlevel = "DEBUG"\n', encoding="utf-8"
     )
+    copy_command_catalog(tmp_path)
     return tmp_path
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def copy_command_catalog(project_root: Path) -> None:
+    """Tests use the real, shipped config/commands.toml, so its phrases are tested too."""
+    (project_root / "config").mkdir(parents=True, exist_ok=True)
+    (project_root / "config" / "commands.toml").write_bytes((REPO_ROOT / "config" / "commands.toml").read_bytes())
