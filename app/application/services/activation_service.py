@@ -7,6 +7,7 @@
     AUTHENTICATING --(not verified, no attempts left)--> STANDBY
     INTERFACE_READY --timeout--> STANDBY
     any running state --EmergencyStopRequested--> SUSPENDED
+    any state --ErrorOccurred(recoverable=False)--> ERROR
 
 The service does not care WHO publishes those events. Today it is the UI
 simulation panel; in Phase 2 it will be the voice module. Nothing here
@@ -17,15 +18,17 @@ from __future__ import annotations
 
 import logging
 import threading
-from dataclasses import dataclass
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Protocol
 
 from app.core.event_bus import EventBus
 from app.core.state_manager import StateManager
 from app.domain.events.system_events import (
     ActivationPhraseDetected,
+    AssistantActivated,
     EmergencyStopRequested,
+    ErrorOccurred,
     SpeakerVerificationCompleted,
     WakePhraseDetected,
 )
@@ -93,6 +96,7 @@ class ActivationService:
             self._bus.subscribe(ActivationPhraseDetected, self._on_activation_phrase),
             self._bus.subscribe(SpeakerVerificationCompleted, self._on_verification),
             self._bus.subscribe(EmergencyStopRequested, self._on_emergency_stop),
+            self._bus.subscribe(ErrorOccurred, self._on_error),
         ]
         self._state.transition_to(AppState.STANDBY, reason="Initialization complete", source=SOURCE)
 
@@ -153,9 +157,13 @@ class ActivationService:
         if event.verified:
             with self._lock:
                 self._failed_attempts = 0
-            self._state.transition_to(
-                AppState.ACTIVE, reason=f"Speaker verified (score {event.score:.2f})", source=event.source
+            reason = (
+                "Speaker verification BYPASSED (not implemented)"
+                if event.bypassed
+                else f"Speaker verified (score {event.score:.2f})"
             )
+            self._state.transition_to(AppState.ACTIVE, reason=reason, source=event.source)
+            self._bus.publish(AssistantActivated(source=SOURCE))
             return
 
         with self._lock:
@@ -182,6 +190,15 @@ class ActivationService:
             logger.info("Emergency stop: nothing to stop in state %s", self._state.state.value)
             return
         self._state.transition_to(AppState.SUSPENDED, reason=event.reason, source=event.source)
+
+    def _on_error(self, event: ErrorOccurred) -> None:
+        if event.recoverable:
+            return
+        self._cancel_timeout()
+        if self._state.can_transition_to(AppState.ERROR):
+            self._state.transition_to(AppState.ERROR, reason=event.message, source=event.source)
+        else:
+            logger.error("Unrecoverable error in state %s: %s", self._state.state.value, event.message)
 
     # ------------------------------------------------------ timeout
 

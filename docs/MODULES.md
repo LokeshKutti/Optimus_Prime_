@@ -56,8 +56,30 @@ Console + rotating JSON-lines file (`data/logs/optimus.log`).
 `Database` (connections, migrations) and `SqliteAuditRepository`.
 
 ### `app/integrations/simulated_voice.py`: 🧪
-Publishes voice events with `source="simulation"`. **Not speech recognition.**
-It is removed or disabled (`OPTIMUS_SIMULATION_ENABLED=false`) once Phase 2 exists.
+Publishes voice events with `source="simulation"`. **Not speech recognition.** Kept in Phase 2
+as a developer tool (`OPTIMUS_SIMULATION_ENABLED=false` hides it).
+
+### `app/voice/`: ✅ Phase 2 (custom phrase models still to be trained)
+| File | Responsibility | Input → Output |
+|---|---|---|
+| `audio_config.py` | Audio format + provider compatibility check | settings → `AudioConfig` |
+| `audio_devices.py` | Device model, backend Protocols, `select_input_device` | device list + preference → `InputDevice` |
+| `sounddevice_backend.py` | The only file importing sounddevice | PortAudio → int16 mono chunks |
+| `audio_capture.py` | Capture thread, validation, bounded queue, silence detection, reconnection | stream → `AudioChunk`s + status callbacks |
+| `wake_word_engine.py` | Thresholds, patience, cooldown, phrase gating | chunk → `EngineResult` |
+| `providers/openwakeword_provider.py` | openWakeWord ONNX inference | int16 chunk → scores per phrase |
+| `voice_activation.py` | Listening plan per state, worker thread, events, mic on/off | `StateChanged` + audio → `WakePhraseDetected`, `ActivationPhraseDetected`, `MicrophoneStatusChanged`, `ListeningPhrasesChanged`, `WakeWordScoreUpdated`, `VoiceEngineStatusChanged` |
+
+Dependencies: numpy, sounddevice, openwakeword (optional extra `voice`). Talks to the event bus
+and reads `StateManager.state`. **Never** changes state or runs commands.
+
+### `app/application/services/speaker_verification_service.py`: 📐 integration point
+On entering AUTHENTICATING it calls a `SpeakerVerifier` (`app/core/interfaces/speaker_verification.py`)
+and publishes `SpeakerVerificationCompleted`. Phase 2 uses `BypassSpeakerVerifier`, which marks every
+result `bypassed=True`. That shows as "BYPASSED" in the UI and audit log, and is **not authentication**.
+
+### `app/ui/tray.py`: ✅
+System-tray icon (colour = state) with menu: show window, microphone on/off, emergency stop, quit.
 
 ### `app/ui`: ✅
 `MainWindow`, `AssistantVisualizer`, `StageTracker`, `StatusIndicator`, `QtEventBridge`.
@@ -67,15 +89,13 @@ Input: events (via bridge) and user clicks. Output: calls to `ActivationService`
 
 ## Planned modules
 
-### `app/voice/`: ⏳ Phase 2–3
+### `app/voice/` extensions: ⏳ Phase 3
 | | |
 |---|---|
-| Responsibility | Mic capture, wake word, speech-to-text, speaker verification, TTS |
-| Input | microphone audio frames; `StateChanged` (to know when to listen) |
-| Output | `WakePhraseDetected`, `ActivationPhraseDetected`, `SpeakerVerificationCompleted`, `CommandRequested(text)` |
-| Dependencies | openWakeWord, faster-whisper, SpeechBrain, Piper, an audio library (e.g. sounddevice) |
+| Responsibility | Speech-to-text commands (faster-whisper), real speaker verification (SpeechBrain), TTS (Piper) |
+| Input | the same `AudioCapture` stream; `StateChanged` (listen in ACTIVE) |
+| Output | `CommandRequested(text)`, real `SpeakerVerificationCompleted`, spoken feedback |
 | Talks to | event bus only. **Never** controls Chrome or the OS directly |
-| Notes | Implements `WakeWordProvider`; runs on a worker thread; processes audio in memory, no recordings saved |
 
 ### `app/security/`: ⏳ Phase 3–4
 | | |

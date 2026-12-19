@@ -18,6 +18,7 @@ from app.domain.events.system_events import (
     SpeakerVerificationCompleted,
     StateChanged,
 )
+from app.domain.events.voice_events import MicrophoneStatusChanged, VoiceEngineStatusChanged
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,14 @@ def _describe(event: Event) -> tuple[str, str] | None:
     if isinstance(event, EmergencyStopRequested):
         return "security", event.reason
     if isinstance(event, SpeakerVerificationCompleted):
+        if event.bypassed:
+            return "security", "BYPASSED: no speaker verification performed"
         return "security", f"verified={event.verified} score={event.score:.2f}"
+    if isinstance(event, MicrophoneStatusChanged):
+        # Privacy trail: when the microphone was opened/closed (never the audio itself).
+        return "privacy", f"microphone {event.status.value}: {event.message}"
+    if isinstance(event, VoiceEngineStatusChanged):
+        return "voice", f"available={event.available} stand_in={event.stand_in}: {event.message}"
     if isinstance(event, ErrorOccurred):
         return "error", event.message
     return None

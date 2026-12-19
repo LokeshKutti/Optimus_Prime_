@@ -31,6 +31,9 @@ QLabel#title { font-size: 22pt; font-weight: 800; letter-spacing: 6px; color: #e
 QLabel#subtitle { color: #7a8599; }
 QLabel#hint { color: #9aa4b8; font-size: 11pt; }
 QLabel#simulationWarning { color: #e0a526; font-weight: 600; }
+QLabel#announcement { color: #e8ecf5; font-size: 15pt; font-weight: 700; letter-spacing: 2px; min-height: 28px; }
+QLabel#errorText { color: #ff6b5f; }
+QProgressBar { background-color: #0b0d12; border: 1px solid #2a3040; border-radius: 4px; }
 QPushButton {
     background-color: #1d2230; border: 1px solid #2f3647; border-radius: 6px; padding: 7px 12px;
 }

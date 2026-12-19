@@ -45,6 +45,14 @@ class SpeakerVerificationCompleted(Event):
 
     verified: bool
     score: float
+    # True when NO real verification ran (Phase 2 bypass). Never treat a bypassed
+    # result as authentication; the UI and audit log show it as "BYPASSED".
+    bypassed: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
+class AssistantActivated(Event):
+    """Published once each time the assistant enters ACTIVE."""
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -56,7 +64,11 @@ class EmergencyStopRequested(Event):
 
 @dataclass(frozen=True, kw_only=True)
 class ErrorOccurred(Event):
-    """A component hit an error the user should know about."""
+    """A component hit an error the user should know about.
+
+    ``recoverable=False`` asks the ActivationService to enter the ERROR state.
+    """
 
     message: str
     details: str = ""
+    recoverable: bool = True

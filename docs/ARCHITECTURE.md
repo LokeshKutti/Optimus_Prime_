@@ -24,7 +24,8 @@
 │                                                              │  event dataclasses (pure Python)
 └──────────────────────────────────────────────────────────────┘
   Infrastructure   app/infrastructure/   SQLite, logging, configuration loading
-  Integrations     app/integrations/     input/output adapters (simulated voice today)
+  Voice            app/voice/            microphone capture + wake-word engine (Phase 2)
+  Integrations     app/integrations/     input/output adapters (simulated voice)
   Composition root app/bootstrap.py      builds and wires everything
 ```
 
@@ -33,6 +34,7 @@
 ```
 ui ──▶ application ──▶ core ──▶ domain
 infrastructure ──▶ core, domain        (implements core interfaces)
+voice          ──▶ core, domain        (implements WakeWordProvider/MicrophoneControl, publishes events)
 integrations   ──▶ core, domain        (publishes events)
 bootstrap      ──▶ everything          (the only place that knows concrete classes)
 ```
@@ -62,11 +64,15 @@ There are two mechanisms, each used for a different purpose:
   subclasses, which is how the audit service and UI log see everything.
 * Handlers run on the publisher's thread. A failing handler is logged with a full
   traceback, and the other handlers still run.
+* **Ordering guarantee (Phase 2):** an event published *from inside a handler* is queued
+  and delivered after the current event has reached every subscriber. So every
+  subscriber sees events in publish order. This matters because one detection triggers a
+  chain: `ActivationPhraseDetected` → AUTHENTICATING → verification → ACTIVE.
 
 ### Threads and the UI
 
-Future modules (microphone, camera) run on background threads. Qt widgets may only be
-touched from the GUI thread. `app/ui/qt_event_bridge.py` subscribes to the bus and
+Background threads (Phase 2: `audio-capture` reads the microphone, `voice-worker` runs
+inference; later: camera) never touch Qt widgets, which may only be touched from the GUI thread. `app/ui/qt_event_bridge.py` subscribes to the bus and
 re-emits each event as a Qt **signal**. Qt queues signals that cross threads, so UI
 slots always run on the GUI thread.
 
@@ -117,9 +123,35 @@ Security-relevant rules:
   (ACTIVE, EXECUTING). Future modules must check `StateManager.is_operational` and stop
   when they receive a `StateChanged` that leaves those states, or an `EmergencyStopRequested`.
 
+### Threads (Phase 2)
+
+| Thread | Owns | Talks to others via |
+|---|---|---|
+| GUI (main) | all widgets, tray | `QtEventBridge` signals in; service method calls out |
+| `audio-capture` | the microphone stream | bounded queue → voice-worker; status callback → bus |
+| `voice-worker` | `WakeWordEngine` + provider | bus (detections, status); reads the listening plan set by handlers |
+| `threading.Timer` | INTERFACE_READY timeout | `ActivationService._on_timeout` |
+
+Handlers that run on the GUI thread (for example, the user presses Mic OFF) only *set flags*.
+The voice-worker applies them, so nothing slow ever runs on the GUI thread.
+
 ## 5. Data flow
 
-### Activation (today, simulated)
+### Activation by voice (Phase 2)
+
+```
+mic ─▶ AudioCapture ─▶ queue ─▶ voice-worker: WakeWordEngine (only phrases in LISTENING_PLAN[state])
+     ─▶ bus.publish(WakePhraseDetected(source="voice"))
+          ─▶ ActivationService ─▶ StateManager: STANDBY → INTERFACE_READY ─▶ StateChanged
+               ├─▶ VoiceActivationController: plan = {ACTIVATION}  (engine reset, mic stays open)
+               ├─▶ MainWindow (via bridge): reveal(), "System awakened."
+               └─▶ AuditService
+mic ─▶ … ActivationPhraseDetected ─▶ AUTHENTICATING ─▶ SpeakerVerificationService (BYPASS)
+     ─▶ SpeakerVerificationCompleted(bypassed=True) ─▶ ACTIVE + AssistantActivated
+          ─▶ VoiceActivationController: plan = {} ─▶ microphone closed
+```
+
+### Activation (simulated)
 
 ```
 [SIMULATION button] ─▶ SimulatedVoiceInput.wake_phrase()

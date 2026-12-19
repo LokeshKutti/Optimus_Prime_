@@ -4,11 +4,12 @@ A **local-first** desktop assistant for Windows that will let you control your c
 with your voice, your enrolled speaker identity, and hand gestures captured by your
 smartphone camera. No cloud LLMs, paid APIs, or subscriptions are required.
 
-> **Current status: Phase 1 (Foundation).** The architecture, UI, state machine, event
-> system, configuration, logging, database and tests are implemented and working.
-> **Voice recognition, speaker verification, camera streaming, gesture recognition and
-> Chrome control are NOT implemented yet.** The UI contains a clearly labelled
-> **SIMULATION** panel that publishes the same events those modules will publish later.
+> **Current status: Phase 2 (Voice activation).** Microphone capture, the wake-word engine
+> (openWakeWord) and the two-stage activation flow are implemented, tested and running on real hardware.
+> **The custom phrases "OPTIMUS PRIME" / "ROLL ON" still need trained models**
+> ([how](docs/PHASE_2_VOICE_ACTIVATION.md#5-custom-phrase-training)). Until then use the clearly
+> labelled **SIMULATION** panel or opt-in **stand-in** models. Speaker verification is
+> **bypassed** (Phase 3). Camera, gestures and Chrome control are not implemented yet.
 
 ---
 
@@ -17,11 +18,14 @@ smartphone camera. No cloud LLMs, paid APIs, or subscriptions are required.
 | Capability | Status |
 |---|---|
 | Desktop interface with state display and emergency stop | ✅ Phase 1 |
-| Multi-stage activation ("OPTIMUS PRIME!" → "ROLL ON!") state machine | ✅ Phase 1 (driven by simulation) |
+| Multi-stage activation ("OPTIMUS PRIME!" → "ROLL ON!") state machine | ✅ Phase 1 |
 | Audit trail of important actions (SQLite) | ✅ Phase 1 |
-| Wake-word detection (custom phrases) | ⏳ Phase 2 |
-| Speech recognition and voice commands | ⏳ Phase 2 |
-| Speaker verification (probabilistic) | ⏳ Phase 3 |
+| Microphone capture, device selection, reconnection, mic on/off | ✅ Phase 2 |
+| Wake-word engine with per-state phrase gating, thresholds, cooldown | ✅ Phase 2 |
+| Start hidden in system tray, window appears on wake phrase | ✅ Phase 2 |
+| Custom "OPTIMUS PRIME" / "ROLL ON" models | ⛔ need training (Phase 2 guide) |
+| Speaker verification (probabilistic) | 📐 integration point (bypassed) → Phase 3 |
+| Speech recognition and voice commands | ⏳ Phase 3 |
 | Allowlisted command registry, app launching, desktop automation | ⏳ Phase 3 |
 | Voice responses (TTS) | ⏳ Phase 3 |
 | Smartphone camera via QR pairing + WebRTC | ⏳ Phase 4 |
@@ -38,8 +42,9 @@ smartphone camera. No cloud LLMs, paid APIs, or subscriptions are required.
 | Database | SQLite (`sqlite3`, stdlib) | Phase 1 |
 | Logging | stdlib `logging`, JSON lines | Phase 1 |
 | Tests | pytest | Phase 1 |
-| Wake word | openWakeWord (custom-trained model) | Phase 2 |
-| Speech-to-text | faster-whisper | Phase 2 |
+| Microphone | sounddevice (PortAudio), NumPy | Phase 2 |
+| Wake word | openWakeWord 0.6 (ONNX Runtime) | Phase 2 |
+| Speech-to-text | faster-whisper | Phase 3 |
 | Speaker verification | SpeechBrain | Phase 3 |
 | Text-to-speech | Piper | Phase 3 |
 | Desktop automation | PyAutoGUI, pywinauto | Phase 3 |
@@ -84,9 +89,12 @@ py -3.11 -m venv .venv
 #    If PowerShell blocks scripts, run once:
 #    Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 
-# 4. Install the project and dev tools in "editable" mode
+# 4. Install the project, voice engine and dev tools in "editable" mode
 python -m pip install --upgrade pip
-pip install -e ".[dev]"
+pip install -e ".[voice,dev]"
+
+# 4b. Download openWakeWord's shared feature models (into models/, git-ignored)
+python scripts/download_wakeword_models.py
 
 # 5. (Optional) personal settings
 copy .env.example .env
@@ -104,7 +112,12 @@ effect without reinstalling.
 python -m app.main          # or simply: optimus-prime
 ```
 
-Try the activation sequence with the **SIMULATION** panel:
+With trained custom models the app starts **hidden in the system tray**; say
+"OPTIMUS PRIME!" to open it, then "ROLL ON!". Without them the window opens and explains
+why voice is unavailable. See [docs/PHASE_2_VOICE_ACTIVATION.md](docs/PHASE_2_VOICE_ACTIVATION.md)
+for microphone setup, stand-in models and the manual hardware test.
+
+Or try the activation sequence with the **SIMULATION** panel:
 1. *Simulate "OPTIMUS PRIME!"* → INTERFACE_READY (returns to STANDBY after 30 s)
 2. *Simulate "ROLL ON!"* → AUTHENTICATING
 3. *Simulate speaker ACCEPTED* → ACTIVE
@@ -134,8 +147,8 @@ the app at startup with a clear message.
 
 | Phase | Goal |
 |---|---|
-| 2 | Microphone capture, custom wake-word models, faster-whisper commands |
-| 3 | Speaker enrollment/verification, allowlisted command registry with confirmations, Piper TTS, app launching |
+| 2 ✅ | Microphone capture, wake-word engine, two-stage voice activation (custom models: train) |
+| 3 | Speaker enrollment/verification, faster-whisper commands, allowlisted command registry with confirmations, Piper TTS, app launching |
 | 4 | FastAPI + WebSocket local server, QR pairing with expiring tokens, WebRTC phone camera |
 | 5 | MediaPipe hand tracking, gesture interpretation, mouse/keyboard mapping |
 | 6 | Chrome extension and tab control |
@@ -147,3 +160,4 @@ the app at startup with a clear message.
 - [docs/MODULES.md](docs/MODULES.md): every current and planned module
 - [docs/DEVELOPMENT_GUIDE.md](docs/DEVELOPMENT_GUIDE.md): adding modules, interfaces, tests, dependencies; debugging
 - [docs/ARCHITECTURE_DECISIONS.md](docs/ARCHITECTURE_DECISIONS.md): why things are the way they are
+- [docs/PHASE_2_VOICE_ACTIVATION.md](docs/PHASE_2_VOICE_ACTIVATION.md): voice pipeline, model training, microphone setup, manual tests

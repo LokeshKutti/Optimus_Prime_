@@ -42,12 +42,13 @@ def main() -> int:
     # Imports inside main() keep ``import app.main`` cheap and let us report
     # import errors (e.g. a missing dependency) through _show_fatal_error.
     try:
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
         from app.bootstrap import build_container
         from app.core.errors import OptimusError
         from app.ui.qt_event_bridge import QtEventBridge
         from app.ui.theme import STYLESHEET
+        from app.ui.tray import AssistantTray
         from app.ui.windows.main_window import MainWindow
     except ImportError as exc:
         _show_fatal_error(f"A dependency is missing: {exc}\nDid you activate the virtual environment?")
@@ -72,15 +73,45 @@ def main() -> int:
         activation=container.activation_service,
         bridge=bridge,
         simulator=container.simulator,
+        microphone=container.voice,
     )
+
+    tray = None
+    if QSystemTrayIcon.isSystemTrayAvailable():
+        tray = AssistantTray(
+            container.settings.app.name,
+            bridge,
+            show_window=window.reveal,
+            emergency_stop=lambda: container.activation_service.request_emergency_stop(source="tray"),
+            quit_app=qt_app.quit,
+            microphone=container.voice,
+        )
+        tray.show()
+        # Keep running in the tray when the window is closed, so the wake phrase can reopen it.
+        qt_app.setQuitOnLastWindowClosed(False)
+        window.enable_hide_to_tray(lambda: tray.showMessage(
+            container.settings.app.name,
+            "Still listening in the background. Use the tray icon to show the window or quit.",
+        ))
+
     container.start()
-    window.show()
+
+    # Start quietly (tray only) ONLY if voice activation can actually bring the window back.
+    start_hidden = container.settings.ui.start_hidden and container.voice is not None and tray is not None
+    if start_hidden:
+        logger.info("Started hidden in the system tray; say the wake phrase to open the interface")
+    else:
+        if container.settings.ui.start_hidden:
+            logger.info("Showing the window: voice activation or the system tray is unavailable")
+        window.show()
 
     try:
-        exit_code = qt_app.exec()  # runs the Qt event loop until the window closes
+        exit_code = qt_app.exec()  # runs the Qt event loop until Quit
     finally:
+        if tray is not None:
+            tray.hide()
         bridge.close()  # stop UI updates first: the window is already closing
-        container.shutdown()
+        container.shutdown()  # releases the microphone
     logger.info("Exited with code %d", exit_code)
     return exit_code
 

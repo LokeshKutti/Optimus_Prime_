@@ -26,3 +26,15 @@ class InvalidStateTransitionError(OptimusError):
 
 class DatabaseError(OptimusError):
     """The local database could not be opened, migrated or written."""
+
+
+class AudioDeviceError(OptimusError):
+    """A microphone could not be opened or stopped working."""
+
+
+class MicrophoneNotFoundError(AudioDeviceError):
+    """No input device matches the configuration (or none is connected)."""
+
+
+class WakeWordModelError(OptimusError):
+    """A wake-word model is missing, unreadable, or its runtime is not installed."""

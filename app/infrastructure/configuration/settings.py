@@ -57,6 +57,38 @@ class UiSettings:
     simulation_enabled: bool = True
     window_width: int = 1100
     window_height: int = 700
+    # Start hidden (system tray only) and appear on the wake phrase.
+    # Ignored, so the window is shown, when voice activation is unavailable.
+    start_hidden: bool = True
+
+
+@dataclass(frozen=True)
+class AudioSettings:
+    device: str = ""                 # "" = Windows default input; or an index "1"; or part of the name
+    sample_rate: int = 16000
+    chunk_ms: int = 80
+    queue_max_chunks: int = 50       # ~4 s of audio buffered if inference falls behind
+    reconnect_interval_seconds: float = 2.0
+    silence_warning_seconds: float = 3.0
+
+
+@dataclass(frozen=True)
+class WakeWordSettings:
+    provider: str = "openwakeword"   # "openwakeword" or "none"
+    feature_models_dir: str = "models/openwakeword"
+    wake_model: str = "models/wakeword/optimus_prime.onnx"
+    activation_model: str = "models/wakeword/roll_on.onnx"
+    wake_threshold: float = 0.5
+    activation_threshold: float = 0.5
+    patience_frames: int = 1         # consecutive 80 ms frames above threshold required
+    cooldown_seconds: float = 2.0    # ignore repeats of the same phrase for this long
+
+
+@dataclass(frozen=True)
+class SpeakerVerificationSettings:
+    # "bypass"    = no verification (Phase 2 default; shown as BYPASSED everywhere)
+    # "simulated" = wait for the SIMULATION panel's accept/reject buttons
+    mode: str = "bypass"
 
 
 @dataclass(frozen=True)
@@ -69,6 +101,14 @@ class Settings:
     database: DatabaseSettings = field(default_factory=DatabaseSettings)
     activation: ActivationSettings = field(default_factory=ActivationSettings)
     ui: UiSettings = field(default_factory=UiSettings)
+    audio: AudioSettings = field(default_factory=AudioSettings)
+    wake_word: WakeWordSettings = field(default_factory=WakeWordSettings)
+    speaker_verification: SpeakerVerificationSettings = field(default_factory=SpeakerVerificationSettings)
+
+    def resolve_path(self, value: str) -> Path:
+        """Turn a configured path into an absolute one (relative = project root)."""
+        path = Path(value)
+        return path if path.is_absolute() else self.project_root / path
 
     @property
     def data_dir(self) -> Path:
@@ -92,6 +132,9 @@ _SECTIONS: dict[str, type] = {
     "database": DatabaseSettings,
     "activation": ActivationSettings,
     "ui": UiSettings,
+    "audio": AudioSettings,
+    "wake_word": WakeWordSettings,
+    "speaker_verification": SpeakerVerificationSettings,
 }
 
 # Environment variable -> (section, key). Only these are read from the environment.
@@ -99,6 +142,9 @@ _ENV_OVERRIDES: dict[str, tuple[str, str]] = {
     "OPTIMUS_LOG_LEVEL": ("logging", "level"),
     "OPTIMUS_DATA_DIR": ("app", "data_dir"),
     "OPTIMUS_SIMULATION_ENABLED": ("ui", "simulation_enabled"),
+    "OPTIMUS_START_HIDDEN": ("ui", "start_hidden"),
+    "OPTIMUS_AUDIO_DEVICE": ("audio", "device"),
+    "OPTIMUS_WAKE_WORD_PROVIDER": ("wake_word", "provider"),
 }
 
 
@@ -126,6 +172,14 @@ def _coerce(value: Any, target_type: type, where: str) -> Any:
             return value
         if isinstance(value, str) and value.strip().lstrip("-").isdigit():
             return int(value)
+    elif target_type is float:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        if isinstance(value, str):
+            try:
+                return float(value)
+            except ValueError:
+                pass
     elif target_type is str:
         if isinstance(value, str):
             return value
@@ -134,7 +188,7 @@ def _coerce(value: Any, target_type: type, where: str) -> Any:
 
 def _apply_section(current: Any, overrides: Mapping[str, Any], section: str) -> Any:
     # ``from __future__ import annotations`` turns type hints into strings, so map them back.
-    type_map = {"str": str, "int": int, "bool": bool}
+    type_map = {"str": str, "int": int, "bool": bool, "float": float}
     known = {f.name: type_map[str(f.type)] for f in fields(current)}
     changes: dict[str, Any] = {}
     for key, value in overrides.items():
@@ -155,6 +209,28 @@ def _validate(settings: Settings) -> None:
         raise ConfigurationError("activation.max_authentication_attempts must be > 0")
     if not settings.activation.wake_phrase.strip() or not settings.activation.activation_phrase.strip():
         raise ConfigurationError("Activation phrases must not be empty")
+
+    audio = settings.audio
+    if audio.sample_rate not in (8000, 16000, 22050, 32000, 44100, 48000):
+        raise ConfigurationError(f"audio.sample_rate {audio.sample_rate} is not a standard rate")
+    if not 10 <= audio.chunk_ms <= 1000 or audio.chunk_ms % 10:
+        raise ConfigurationError("audio.chunk_ms must be a multiple of 10 between 10 and 1000")
+    if audio.queue_max_chunks < 1:
+        raise ConfigurationError("audio.queue_max_chunks must be >= 1")
+    if audio.reconnect_interval_seconds <= 0 or audio.silence_warning_seconds <= 0:
+        raise ConfigurationError("audio intervals must be > 0")
+
+    wake = settings.wake_word
+    if wake.provider not in ("openwakeword", "none"):
+        raise ConfigurationError(f"wake_word.provider must be 'openwakeword' or 'none', got {wake.provider!r}")
+    for name in ("wake_threshold", "activation_threshold"):
+        if not 0.0 < getattr(wake, name) < 1.0:
+            raise ConfigurationError(f"wake_word.{name} must be between 0 and 1 (exclusive)")
+    if wake.patience_frames < 1 or wake.cooldown_seconds < 0:
+        raise ConfigurationError("wake_word.patience_frames must be >= 1 and cooldown_seconds >= 0")
+
+    if settings.speaker_verification.mode not in ("bypass", "simulated"):
+        raise ConfigurationError("speaker_verification.mode must be 'bypass' or 'simulated'")
 
 
 def load_settings(

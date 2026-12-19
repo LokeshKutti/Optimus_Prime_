@@ -33,3 +33,37 @@ max_authentication_attempts = 3
 simulation_enabled = true
 window_width = 1100
 window_height = 700
+# Start in the system tray and appear when the wake phrase is heard.
+# (Ignored, so the window is shown, if voice activation is unavailable.)
+start_hidden = true
+
+[audio]
+# "" = Windows default microphone. Or a device index ("1"), or part of its name ("Realtek").
+# List devices with:  python scripts/list_microphones.py
+device = ""
+# openWakeWord requires 16 kHz mono 16-bit PCM; 80 ms chunks = 1280 samples.
+sample_rate = 16000
+chunk_ms = 80
+queue_max_chunks = 50
+reconnect_interval_seconds = 2.0
+silence_warning_seconds = 3.0
+
+[wake_word]
+# "openwakeword" or "none" (voice disabled; use the SIMULATION panel).
+provider = "openwakeword"
+# melspectrogram/embedding feature models (download: python scripts/download_wakeword_models.py)
+feature_models_dir = "models/openwakeword"
+# CUSTOM models for the real phrases. These must be TRAINED - see docs/PHASE_2_VOICE_ACTIVATION.md.
+# Until they exist, voice activation reports "model not found" and the app stays usable.
+wake_model = "models/wakeword/optimus_prime.onnx"
+activation_model = "models/wakeword/roll_on.onnx"
+wake_threshold = 0.5
+activation_threshold = 0.5
+patience_frames = 1
+cooldown_seconds = 2.0
+
+[speaker_verification]
+# Phase 2 has NO real speaker verification.
+# "bypass"    = skip it (shown as BYPASSED in the UI and audit log)
+# "simulated" = wait for the SIMULATION panel's accept/reject buttons
+mode = "bypass"

@@ -14,9 +14,15 @@ license = "LicenseRef-Proprietary"
 dependencies = [
     "PySide6-Essentials>=6.7",   # Qt widgets/core/gui only (smaller than full PySide6)
     "python-dotenv>=1.0",        # loads a local .env file into environment variables
+    "numpy>=1.24",               # audio samples are NumPy int16 arrays
+    "sounddevice>=0.4.6",        # microphone access (bundles PortAudio on Windows)
 ]
 
 [project.optional-dependencies]
+# Wake-word engine. Optional so the app (and tests) still run without it.
+voice = [
+    "openwakeword>=0.6,<0.7",    # pulls onnxruntime, scipy, scikit-learn
+]
 dev = [
     "pytest>=8.0",
 ]

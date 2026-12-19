@@ -98,6 +98,51 @@ and the UI shows a warning. It can be disabled with `OPTIMUS_SIMULATION_ENABLED=
 **Consequences.** The workflow is testable today, and the audit log never mistakes
 simulation for real voice input.
 
+## ADR-014: Wake-word provider = "audio in, scores out" (supersedes part of ADR-007)
+**Context.** ADR-007's interface let the provider own the microphone. Phase 3 needs the same
+audio for speech recognition and speaker verification.
+**Decision.** `AudioCapture` owns the one microphone stream. `WakeWordProvider.predict(chunk)`
+only scores audio. `WakeWordEngine` adds thresholds, patience, cooldown and phrase gating, independent of the provider.
+**Consequences.** Providers are testable with NumPy arrays; one stream can feed several consumers.
+
+## ADR-015: sounddevice instead of PyAudio
+**Decision.** `sounddevice` (MIT). Its Windows wheels bundle PortAudio, so no compiler is needed, and it
+returns NumPy arrays directly. Only `sounddevice_backend.py` imports it, behind the `AudioBackend` Protocol.
+
+## ADR-016: Listening plan per state; microphone closed when not needed
+**Decision.** `LISTENING_PLAN` (domain): STANDBY → {wake}, INTERFACE_READY → {activation}, else
+nothing, and the microphone is *closed*. Phrase gating happens in the engine, not just by
+ignoring events, so "ROLL ON" in STANDBY is never even scored.
+**Consequences.** Lower CPU use and fewer false triggers; privacy, because the microphone is off in ACTIVE until
+Phase 3 needs it. Defence in depth: `ActivationService` still ignores out-of-state events.
+
+## ADR-017: Two background threads, worker owns the engine
+**Decision.** `audio-capture` (blocking reads into a bounded queue that drops the oldest chunk) and
+`voice-worker` (inference). Event handlers only set the desired plan; the worker applies it.
+**Alternatives.** sounddevice callback mode (runs on PortAudio's thread, where slow work is risky);
+`asyncio` (would leak async through the codebase).
+
+## ADR-018: Event bus delivers nested publishes in FIFO order
+**Context.** Bypass verification publishes its result *inside* the `StateChanged(AUTHENTICATING)`
+handler. Recursive delivery made later subscribers see `→ ACTIVE` before `→ AUTHENTICATING`.
+**Decision.** Per-thread delivery queue: nested publishes are delivered after the current event finishes.
+**Consequences.** Every subscriber sees one consistent order. A nested `publish()` returns 0 failures,
+because its failures are counted by the outer call.
+
+## ADR-019: Missing models are not fatal; stand-in models are opt-in and labelled
+**Decision.** If custom models are missing, the app runs without voice and says exactly which file
+is missing. Generic pretrained models can be configured explicitly for pipeline tests. The provider
+detects them by name, and the UI shows "STAND-IN" in amber. Nothing silently replaces the real phrases.
+
+## ADR-020: Speaker verification bypass is explicit
+**Decision.** `SpeakerVerificationService` + `SpeakerVerifier` Protocol now, so Phase 3 changes only
+the verifier. Phase 2's `BypassSpeakerVerifier` sets `bypassed=True`, which the audit log records as
+"BYPASSED: no speaker verification performed".
+
+## ADR-021: Start hidden in the system tray only when voice can reopen the window
+**Decision.** `ui.start_hidden = true` takes effect only if voice activation loaded and a system tray
+exists; otherwise the window is shown. Closing the window hides it to the tray, and Quit is in the tray menu.
+
 ---
 
 ## Licensing notes for planned dependencies
@@ -107,7 +152,10 @@ licenses from the code.
 | Dependency | Code license | Model / data caveat |
 |---|---|---|
 | PySide6 | LGPLv3 | none |
-| openWakeWord | Apache-2.0 | Bundled pretrained models are **CC BY-NC-SA 4.0** (non-commercial); custom-trained models avoid this |
+| openWakeWord 0.6.0 (adopted Phase 2) | Apache-2.0 | Pretrained models are **CC BY-NC-SA 4.0** (non-commercial; used here only as opt-in stand-ins); custom-trained models avoid this |
+| onnxruntime (via openWakeWord) | MIT | none |
+| sounddevice (adopted Phase 2) / PortAudio | MIT / MIT-style | none |
+| numpy (adopted Phase 2) | BSD-3-Clause | none |
 | faster-whisper | MIT | Whisper weights: MIT |
 | SpeechBrain | Apache-2.0 | Check each Hugging Face model card (ECAPA VoxCeleb models are Apache-2.0) |
 | Piper TTS | Original repo MIT (archived); active fork `piper1-gpl` is **GPL-3.0** | Each voice has its own license; check the voice's model card |

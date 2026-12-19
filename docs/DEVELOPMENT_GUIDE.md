@@ -80,6 +80,28 @@ pytest --lf                     # re-run last failures
 pytest -s                       # show print() output
 ```
 
+### Testing threaded code (Phase 2)
+
+* Use the fakes in `tests/voice_fakes.py` (`FakeAudioBackend`, `FakeWakeWordProvider`). The fake
+  model scores a chunk by its content: `chunk(WAKE_MARKER)` "is" the wake phrase.
+* Never `time.sleep(1)` and hope. Use `wait_until(lambda: condition)`, which polls with a timeout.
+* With Qt in the loop, call `qt_app.processEvents()` inside the predicate so queued signals are delivered.
+* Always stop threads in a fixture's teardown (`yield`, then `voice.stop()`).
+* Run the suite several times to catch flaky timing: `for ($i=0; $i -lt 5; $i++) { pytest -q }`.
+
+### Adding a wake-word provider
+
+1. Implement every member of `WakeWordProvider` (`app/core/interfaces/wake_word.py`).
+2. State the audio format it needs through `sample_rate` / `frame_samples`. Bootstrap checks it.
+3. Return scores keyed by `PhraseId` values (`"wake"`, `"activation"`). Mark generic models with `is_stand_in`.
+4. Wire it in `app/bootstrap.py::_build_voice` (for example, choose by `wake_word.provider`).
+5. Add a test that runs it on silence/noise (see `tests/unit/test_openwakeword_provider.py`).
+
+### Manual hardware tests
+
+`scripts/list_microphones.py`, `scripts/mic_check.py` (live level + scores, nothing saved) and the
+procedure in `docs/PHASE_2_VOICE_ACTIVATION.md` section 9.
+
 ## 4. Adding dependencies
 
 1. Check the **license** (code *and* model weights) and record it in `ARCHITECTURE_DECISIONS.md`.
@@ -100,6 +122,8 @@ pytest -s                       # show print() output
 | `Invalid state transition: X -> Y` | Expected protection. Check the table in `ARCHITECTURE.md`. The log shows the `source` and `reason`. |
 | UI does not update / random crash from a thread | Something touched a widget outside the GUI thread. Go through `QtEventBridge`. |
 | `database is locked` | Another process (e.g. a DB browser) holds the file open; close it. |
+| Voice/microphone problems | See the troubleshooting table in `PHASE_2_VOICE_ACTIVATION.md`. Start with `scripts/mic_check.py` |
+| App seems gone after closing the window | It is in the system tray; use tray → Quit |
 
 Tools:
 * **More logs:** set `OPTIMUS_LOG_LEVEL=DEBUG` in `.env` to see every published event.
