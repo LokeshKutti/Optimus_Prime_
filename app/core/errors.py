@@ -1,0 +1,28 @@
+"""Application exception hierarchy.
+
+Having one base class (``OptimusError``) lets the top level catch "our"
+errors separately from unexpected Python bugs, and give clearer messages.
+"""
+
+from __future__ import annotations
+
+
+class OptimusError(Exception):
+    """Base class for all expected application errors."""
+
+
+class ConfigurationError(OptimusError):
+    """Settings are missing, malformed or contain invalid values."""
+
+
+class InvalidStateTransitionError(OptimusError):
+    """A component requested a state change the rules do not allow."""
+
+    def __init__(self, current: str, target: str) -> None:
+        super().__init__(f"Invalid state transition: {current} -> {target}")
+        self.current = current
+        self.target = target
+
+
+class DatabaseError(OptimusError):
+    """The local database could not be opened, migrated or written."""

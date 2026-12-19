@@ -1,0 +1,38 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# --- Virtual environment ---
+.venv/
+venv/
+
+# --- Secrets & local configuration (never commit) ---
+.env
+config/settings.local.toml
+
+# --- Runtime data: database, logs (may contain personal activity) ---
+data/
+
+# --- ML models: large binaries, downloaded per machine ---
+models/*
+!models/README.md
+
+# --- Privacy: never commit recordings or captures ---
+*.wav
+*.mp3
+*.mp4
+*.avi
+recordings/
+captures/
+
+# --- Editors / OS ---
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

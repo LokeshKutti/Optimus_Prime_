@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "optimus-prime-assistant"
+version = "0.1.0"
+description = "Local-first voice and gesture desktop assistant (foundation phase)."
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = "LicenseRef-Proprietary"
+# Only what the FOUNDATION phase needs. Each future phase adds its own
+# dependencies here (see docs/DEVELOPMENT_GUIDE.md, "Adding dependencies").
+dependencies = [
+    "PySide6-Essentials>=6.7",   # Qt widgets/core/gui only (smaller than full PySide6)
+    "python-dotenv>=1.0",        # loads a local .env file into environment variables
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+]
+
+[project.scripts]
+optimus-prime = "app.main:main"
+
+[tool.setuptools.packages.find]
+include = ["app*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+    "integration: tests that wire several real components together",
+]

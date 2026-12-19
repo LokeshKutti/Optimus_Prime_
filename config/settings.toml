@@ -1,0 +1,35 @@
+# OPTIMUS PRIME - default settings (committed to Git, contains NO secrets).
+#
+# Precedence (lowest -> highest):
+#   1. Defaults in app/infrastructure/configuration/settings.py
+#   2. This file
+#   3. config/settings.local.toml  (optional, git-ignored, your personal overrides)
+#   4. Environment variables / .env (OPTIMUS_*)
+
+[app]
+name = "OPTIMUS PRIME"
+data_dir = "data"
+
+[logging]
+level = "INFO"
+file_name = "optimus.log"
+max_bytes = 1_000_000
+backup_count = 3
+
+[database]
+file_name = "optimus.db"
+
+[activation]
+# The phrases are configuration, not code, so they can change without editing Python.
+wake_phrase = "OPTIMUS PRIME"
+activation_phrase = "ROLL ON"
+# Return from INTERFACE_READY to STANDBY if "ROLL ON" is not heard within this time.
+interface_ready_timeout_seconds = 30
+# Speaker-verification failures allowed before returning to STANDBY.
+max_authentication_attempts = 3
+
+[ui]
+# The SIMULATION panel lets you drive the state machine before real voice input exists.
+simulation_enabled = true
+window_width = 1100
+window_height = 700

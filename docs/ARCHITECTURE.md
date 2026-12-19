@@ -1,0 +1,159 @@
+# Architecture
+
+## 1. Goals
+
+1. **Modular.** Voice, camera, gestures and browser control are independent modules.
+2. **Testable without hardware.** All logic can be exercised with fakes.
+3. **Secure by construction.** Nothing executes unless the state machine allows it,
+   and every action passes through one controlled path.
+4. **Replaceable technology.** Engines (wake word, STT, TTS) sit behind interfaces.
+
+## 2. Layers
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ Presentation      app/ui/                                    │  PySide6 windows & widgets
+├──────────────────────────────────────────────────────────────┤
+│ Application       app/application/                           │  use cases: ActivationService,
+│                                                              │  AuditService
+├──────────────────────────────────────────────────────────────┤
+│ Core              app/core/                                  │  EventBus, StateManager, errors,
+│                                                              │  interfaces (Protocols)
+├──────────────────────────────────────────────────────────────┤
+│ Domain            app/domain/                                │  AppState + transition rules,
+│                                                              │  event dataclasses (pure Python)
+└──────────────────────────────────────────────────────────────┘
+  Infrastructure   app/infrastructure/   SQLite, logging, configuration loading
+  Integrations     app/integrations/     input/output adapters (simulated voice today)
+  Composition root app/bootstrap.py      builds and wires everything
+```
+
+### Dependency direction (the most important rule)
+
+```
+ui ──▶ application ──▶ core ──▶ domain
+infrastructure ──▶ core, domain        (implements core interfaces)
+integrations   ──▶ core, domain        (publishes events)
+bootstrap      ──▶ everything          (the only place that knows concrete classes)
+```
+
+* `domain` imports **nothing** from the app.
+* `application` never imports `ui` or `infrastructure`. For example, it defines its own
+  `ActivationPolicy` instead of importing `Settings`.
+* `ui` never runs OS commands and never changes state directly; it calls services.
+
+Why? Inner layers change least and are easiest to test. When dependencies point
+inward, replacing the UI or database never forces changes to the business rules.
+
+## 3. Component communication
+
+There are two mechanisms, each used for a different purpose:
+
+| Mechanism | Used for | Example |
+|---|---|---|
+| **Direct method call** (injected dependency) | *Commands*: "please do X" | UI calls `activation.resume()` |
+| **Event bus** (publish/subscribe) | *Notifications*: "X happened" | voice publishes `WakePhraseDetected` |
+
+### Event bus
+
+`app/core/event_bus.py`: synchronous, thread-safe pub/sub.
+
+* Subscribe by event *class*. Subscribing to a parent class (e.g. `Event`) receives all
+  subclasses, which is how the audit service and UI log see everything.
+* Handlers run on the publisher's thread. A failing handler is logged with a full
+  traceback, and the other handlers still run.
+
+### Threads and the UI
+
+Future modules (microphone, camera) run on background threads. Qt widgets may only be
+touched from the GUI thread. `app/ui/qt_event_bridge.py` subscribes to the bus and
+re-emits each event as a Qt **signal**. Qt queues signals that cross threads, so UI
+slots always run on the GUI thread.
+
+```
+[mic thread] bus.publish(e) ─▶ QtEventBridge.emit(e) ══queued══▶ [GUI thread] MainWindow._on_event(e)
+```
+
+## 4. Application state management
+
+`AppState` and `ALLOWED_TRANSITIONS` live in `app/domain/models/app_state.py`.
+`StateManager` (`app/core/state_manager.py`) is the **only** object that changes state.
+It validates each transition under a lock, rejects illegal ones with
+`InvalidStateTransitionError`, and publishes `StateChanged`.
+
+```
+                ┌────────────── timeout / cancel ─────────────┐
+                ▼                                             │
+INITIALIZING ─▶ STANDBY ──"OPTIMUS PRIME!"──▶ INTERFACE_READY ┘
+                  ▲  ▲                          │      ▲
+                  │  │ max failures       "ROLL ON!"   │ rejected (attempts left)
+                  │  └───────────────┐          ▼      │
+                  │                  └──── AUTHENTICATING
+                  │ sleep                       │ verified
+                  │                             ▼
+                  └──────────────────────── ACTIVE ◀──▶ EXECUTING
+
+  any of STANDBY..EXECUTING, ERROR ──emergency stop──▶ SUSPENDED ──resume──▶ STANDBY
+  any non-terminal state ──▶ ERROR (recover ▶ STANDBY)
+  any non-terminal state ──▶ SHUTDOWN (terminal)
+```
+
+| From | Allowed targets |
+|---|---|
+| INITIALIZING | STANDBY, ERROR, SHUTDOWN |
+| STANDBY | INTERFACE_READY, SUSPENDED, ERROR, SHUTDOWN |
+| INTERFACE_READY | AUTHENTICATING, STANDBY, SUSPENDED, ERROR, SHUTDOWN |
+| AUTHENTICATING | ACTIVE, INTERFACE_READY, STANDBY, SUSPENDED, ERROR, SHUTDOWN |
+| ACTIVE | EXECUTING, STANDBY, SUSPENDED, ERROR, SHUTDOWN |
+| EXECUTING | ACTIVE, SUSPENDED, ERROR, SHUTDOWN |
+| SUSPENDED | STANDBY, ERROR, SHUTDOWN |
+| ERROR | STANDBY, SUSPENDED, SHUTDOWN |
+| SHUTDOWN | none (terminal) |
+
+Security-relevant rules:
+* There is no path to ACTIVE that skips AUTHENTICATING.
+* SUSPENDED never returns directly to ACTIVE; the full activation sequence is required.
+* Automation, gestures and camera streaming may run only in `OPERATIONAL_STATES`
+  (ACTIVE, EXECUTING). Future modules must check `StateManager.is_operational` and stop
+  when they receive a `StateChanged` that leaves those states, or an `EmergencyStopRequested`.
+
+## 5. Data flow
+
+### Activation (today, simulated)
+
+```
+[SIMULATION button] ─▶ SimulatedVoiceInput.wake_phrase()
+     ─▶ bus.publish(WakePhraseDetected(source="simulation"))
+          ├─▶ ActivationService._on_wake_phrase ─▶ StateManager.transition_to(INTERFACE_READY)
+          │                                             └─▶ bus.publish(StateChanged)
+          │                                                    ├─▶ AuditService ─▶ SQLite audit_log
+          │                                                    └─▶ QtEventBridge ─▶ MainWindow updates
+          └─▶ QtEventBridge ─▶ MainWindow event log
+```
+
+In Phase 2, the **voice module replaces `SimulatedVoiceInput`** and publishes the same
+event. Nothing to its right in this diagram changes.
+
+### Future command flow (Phase 3 design)
+
+```
+voice/gesture ─▶ CommandRequested(event) ─▶ CommandRouter ─▶ CommandRegistry (allowlist)
+    ─▶ requires confirmation? ─▶ ConfirmationRequested ─▶ UI / voice "yes"
+    ─▶ StateManager: ACTIVE ─▶ EXECUTING ─▶ automation adapter ─▶ EXECUTING ─▶ ACTIVE
+    ─▶ CommandCompleted / CommandFailed ─▶ audit + TTS feedback
+```
+
+## 6. Persistence and privacy
+
+* SQLite file `data/optimus.db`; schema versioned with `PRAGMA user_version`.
+* Only short text records are stored, never raw audio or video by default.
+* `data/`, `.env`, `*.wav` and `models/*` are git-ignored.
+
+## 7. Error handling
+
+| Layer | Strategy |
+|---|---|
+| Startup (config/DB) | `OptimusError` subclasses → message box + stderr, exit code 1 |
+| UI actions | `OptimusError` → status-bar message + warning log |
+| Event handlers | exception logged with traceback; other handlers still run |
+| Anything unexpected | `sys.excepthook` logs at CRITICAL with traceback |
