@@ -157,6 +157,7 @@ class FakeWakeWordProvider:
 # speaker from the loudest sample, the fake transcriber returns scripted text.
 
 OWNER_VOICE = 3000
+MEMBER_VOICE = 4500
 STRANGER_VOICE = 6000
 CLIPPED_VOICE = 32767
 DIMENSIONS = 8
@@ -164,7 +165,7 @@ DIMENSIONS = 8
 
 def voice_vector(value: int) -> np.ndarray:
     vector = np.zeros(DIMENSIONS, dtype=np.float32)
-    vector[{OWNER_VOICE: 0, STRANGER_VOICE: 1}.get(value, 2)] = 1.0
+    vector[{OWNER_VOICE: 0, STRANGER_VOICE: 1, MEMBER_VOICE: 3}.get(value, 2)] = 1.0
     return vector
 
 
@@ -224,16 +225,19 @@ class FakeTranscriber:
         self.loaded = False
         self.closed = False
         self.calls = 0
+        self.hotwords: list[str] = []
 
     def load(self) -> None:
         if self.load_error is not None:
             raise self.load_error
         self.loaded = True
 
-    def transcribe(self, samples: NDArray[np.int16], sample_rate: int):  # type: ignore[no-untyped-def]
+    def transcribe(self, samples: NDArray[np.int16], sample_rate: int, *,  # type: ignore[no-untyped-def]
+                   hotwords: str = "", prompt: str = ""):
         from app.core.interfaces.speech_recognition import Transcript
 
         self.calls += 1
+        self.hotwords.append(hotwords)
         if self.delay:
             time.sleep(self.delay)
         if self.fail_with is not None:

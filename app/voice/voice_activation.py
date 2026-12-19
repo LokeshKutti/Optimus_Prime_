@@ -5,7 +5,9 @@ Responsibilities
 * Decide WHAT the microphone is used for, from the current state
   (``mode_for_state``) plus an explicit enrollment request:
 
-      STANDBY / INTERFACE_READY -> WAKE_PHRASE  (wake-word engine, Phase 2)
+      STANDBY / INTERFACE_READY -> WAKE_PHRASE  (wake-word engine, Phase 2; or, without
+                                                 trained models, recordings for the
+                                                 speech-based phrase spotter)
       AUTHENTICATING            -> VERIFICATION (one sentence -> speaker check)
       ACTIVE                    -> DICTATION    (sentences -> speech-to-text)
       user pressed "Enroll"     -> ENROLLMENT   (sentences -> voice profile)
@@ -90,6 +92,7 @@ class VoiceActivationController:
         segmenter_config: SegmenterConfig | None = None,
         on_utterance: UtteranceSink | None = None,
         wake_unavailable_reason: str = "",
+        speech_phrase_detection: bool = False,
         score_interval_seconds: float = 0.25,
         max_consecutive_failures: int = 3,
         clock: Callable[[], float] = time.monotonic,
@@ -101,6 +104,8 @@ class VoiceActivationController:
         self._labels = phrase_labels
         self._on_utterance = on_utterance
         self._wake_unavailable_reason = wake_unavailable_reason
+        # Without a wake-word engine, WAKE_PHRASE recordings go to the phrase spotter.
+        self._speech_phrases = engine is None and speech_phrase_detection and on_utterance is not None
         self._score_interval = score_interval_seconds
         self._max_failures = max_consecutive_failures
         self._clock = clock
@@ -120,7 +125,8 @@ class VoiceActivationController:
 
     @property
     def wake_word_available(self) -> bool:
-        return self._engine is not None
+        """True when the wake / activation phrases can be HEARD (engine or speech recognition)."""
+        return self._engine is not None or self._speech_phrases
 
     # ------------------------------------------------------------ lifecycle
 
@@ -137,8 +143,9 @@ class VoiceActivationController:
         self._wake.set()
         self._worker = threading.Thread(target=self._run, name="voice-worker", daemon=True)
         self._worker.start()
-        logger.info("Voice started (wake-word engine %s)",
-                    "available" if self._engine is not None else "unavailable")
+        logger.info("Voice started (phrases detected by %s)",
+                    "the wake-word engine" if self._engine is not None
+                    else "speech recognition" if self._speech_phrases else "nothing: use the SIMULATION panel")
 
     def stop(self, timeout: float = 5.0) -> None:
         """Stop listening, release the microphone and model. Safe to call twice."""
@@ -204,6 +211,11 @@ class VoiceActivationController:
             failed = self._failed
         mode = mode_for_state(state)
         if mode is ListeningMode.WAKE_PHRASE:
+            if self._speech_phrases:
+                # One unchanged plan for STANDBY and INTERFACE_READY: switching plans resets the
+                # segmenter, which would cut off "ROLL ON" said right after "OPTIMUS PRIME".
+                # (Which phrase counts in which state is decided by the ActivationService.)
+                return mode, frozenset(PhraseId)
             if self._engine is None or failed:
                 return _OFF
             return mode, phrases_for_state(state)
@@ -218,7 +230,7 @@ class VoiceActivationController:
             if self._failed:
                 return "voice engine failed"
             state = self._current_state
-        if mode_for_state(state) is ListeningMode.WAKE_PHRASE and self._engine is None:
+        if mode_for_state(state) is ListeningMode.WAKE_PHRASE and self._engine is None and not self._speech_phrases:
             return "wake-word models not installed"
         return "not needed in this state"
 
@@ -251,7 +263,7 @@ class VoiceActivationController:
                     if self._desired_plan() != applied:
                         continue  # drop this chunk; it belongs to the old listening context
 
-                if mode in _SENTENCE_MODES:
+                if mode in _SENTENCE_MODES or self._engine is None:  # no engine: speech phrase spotting
                     self._process_sentence_chunk(mode, chunk.samples)
                     continue
 
@@ -315,6 +327,12 @@ class VoiceActivationController:
                     f" {[p.value for p in phrases]}" if phrases else "")
 
     def _publish_engine_status(self) -> None:
+        if self._engine is None and self._speech_phrases:
+            self._bus.publish(VoiceEngineStatusChanged(
+                source=SOURCE, available=True, provider="speech",
+                message="phrases heard by speech recognition",
+                wake_label=self._labels[PhraseId.WAKE], activation_label=self._labels[PhraseId.ACTIVATION]))
+            return
         if self._engine is None:
             self._bus.publish(VoiceEngineStatusChanged(
                 source=SOURCE, available=False, provider="none",

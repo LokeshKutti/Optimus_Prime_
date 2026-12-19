@@ -1,10 +1,14 @@
-"""Speech-to-text while ACTIVE (Phase 3): sentence -> speaker check -> transcript.
+"""Speech-to-text while ACTIVE (Phase 3): recording -> transcript -> speaker check.
 
     voice module (DICTATION mode) -> handle_utterance()
       -> [voice-inference thread]
-           1. speaker check: is this the enrolled owner?  (no -> ignored)
-           2. faster-whisper -> text
-      -> SpeechRecognized(text)   (displayed by the UI)
+           1. faster-whisper -> text      (no words -> ignored quietly: it was noise)
+           2. speaker check: is this an enrolled person?  (no -> text discarded)
+      -> SpeechRecognized(text, speaker)   (displayed by the UI)
+
+Transcribing first means a cough, a door or the TV produces "no words"
+instead of a confusing "voice not verified". The text of an unverified
+speaker is never published: it is discarded in memory.
 
 NOTHING is executed. Phase 3 only recognises and displays text; the command
 system comes in a later phase and will use an allowlisted command registry.
@@ -48,6 +52,7 @@ class SpeechPolicy:
     timeout_seconds: float = 20.0           # results slower than this are discarded
     duplicate_window_seconds: float = 3.0   # identical text within this time is ignored
     quality: QualityRequirements = QualityRequirements(min_speech_seconds=0.3, min_snr_db=6.0)
+    vocabulary: str = ""                    # words to expect, e.g. "Chrome, Edge, Brave" (hotwords)
 
 
 class SpeechRecognitionService:
@@ -141,14 +146,20 @@ class SpeechRecognitionService:
         self._bus.publish(SpeechRecognitionStarted(source=self.SOURCE,
                                                    audio_seconds=round(utterance.duration_seconds, 2)))
         speaker_score: float | None = None
+        speaker_name = ""
         try:
+            transcript = self._transcriber.transcribe(utterance.samples, utterance.sample_rate,
+                                                      hotwords=self._policy.vocabulary)
+            text = transcript.text.strip()
+            if not text:
+                self._fail("No words recognized (background noise?)")
+                return
             if self._speaker_check is not None:
                 check = self._speaker_check(utterance)
                 if not check.verified:
                     self._fail(f"Ignored: speaker not verified ({check.message}, score {check.score:.2f})")
                     return
-                speaker_score = check.score
-            transcript = self._transcriber.transcribe(utterance.samples, utterance.sample_rate)
+                speaker_score, speaker_name = check.score, check.speaker_name
         except Exception as exc:  # noqa: BLE001 - report any model failure to the user
             logger.exception("Speech recognition failed")
             self._fail(f"Speech recognition error: {exc}")
@@ -161,10 +172,6 @@ class SpeechRecognitionService:
         if self._state.state is not AppState.ACTIVE:
             logger.info("Transcript discarded: no longer ACTIVE")
             return
-        text = transcript.text.strip()
-        if not text:
-            self._fail("No words recognized (background noise?)")
-            return
         if self._is_duplicate(text):
             logger.info("Duplicate transcript ignored")
             return
@@ -173,7 +180,7 @@ class SpeechRecognitionService:
         self._bus.publish(SpeechRecognized(
             source=self.SOURCE, text=text, language=transcript.language,
             audio_seconds=round(utterance.duration_seconds, 2), processing_seconds=round(elapsed, 2),
-            speaker_score=speaker_score))
+            speaker_score=speaker_score, speaker_name=speaker_name))
 
     def _is_duplicate(self, text: str) -> bool:
         key = " ".join(text.lower().split())

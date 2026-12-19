@@ -129,10 +129,10 @@ Security-relevant rules:
 
 | Thread | Owns | Talks to others via |
 |---|---|---|
-| GUI (main) | all widgets, tray, Voice Settings | `QtEventBridge` signals in; service method calls out |
+| GUI (main) | all widgets, tray, Voice profiles, Voice Settings | `QtEventBridge` signals in; service method calls out |
 | `audio-capture` | the microphone stream | bounded queue → voice-worker; status callback → bus |
-| `voice-worker` | `WakeWordEngine`, `UtteranceSegmenter` | bus (detections, status); sentences → `UtteranceRouter` |
-| `voice-inference` (Phase 3) | speaker model + Whisper model | jobs submitted by the three speech services; results → bus |
+| `voice-worker` | `WakeWordEngine`, `UtteranceSegmenter` | bus (detections, status); recordings → `UtteranceRouter` |
+| `voice-inference` (Phase 3) | speaker model + Whisper model | jobs submitted by the four speech services; results → bus |
 | `threading.Timer` | INTERFACE_READY timeout, verification-sample timeout | the owning service |
 
 Phase 3 adds **no new application states**. Microphone use is a `ListeningMode` derived
@@ -155,21 +155,31 @@ mic ─▶ AudioCapture ─▶ queue ─▶ voice-worker: WakeWordEngine (only p
 mic ─▶ … ActivationPhraseDetected ─▶ AUTHENTICATING ─▶ (Phase 3: real speaker verification, below)
 ```
 
-### Verification and speech-to-text (Phase 3)
+### Phrases, verification and speech-to-text (Phase 3)
+
+Without trained wake-word models (`activation.phrase_detection = "auto"`), the phrases are heard
+by the speech model, and the "ROLL ON" recording itself is the verification sample:
 
 ```
-… ActivationPhraseDetected ─▶ AUTHENTICATING
-     ├─▶ SpeakerVerificationService: profile? ─ no ─▶ SpeakerVerificationCompleted(False, "NOT ENROLLED")
-     │        └─ yes ─▶ SpeakerVerificationStarted + VoicePrompt("say a short sentence") + timeout
-     └─▶ VoiceActivationController: mode VERIFICATION ─▶ segmenter ─▶ Utterance (memory only)
-              ─▶ UtteranceRouter ─▶ SpeakerVerificationService.handle_sample (quality check)
-              ─▶ [voice-inference] embed + cosine vs profile
-              ─▶ SpeakerVerificationCompleted(verified, score, message)
-                   ─▶ ActivationService: ACTIVE  │ INTERFACE_READY (retry) │ STANDBY (3 failures)
+STANDBY / INTERFACE_READY ─▶ mode WAKE_PHRASE ─▶ segmenter ─▶ Utterance (memory only)
+     ─▶ UtteranceRouter ─▶ PhraseSpottingService ─▶ [voice-inference] faster-whisper
+          (hotwords + prompt "Optimus Prime, roll on"; transcript only matched, never published)
+     ─▶ "optimus prime"? ─▶ WakePhraseDetected ─▶ INTERFACE_READY
+     ─▶ "roll on"?       ─▶ SpeakerVerificationService.offer_phrase_sample(utterance)
+                          ─▶ ActivationPhraseDetected ─▶ AUTHENTICATING
+                               ─▶ SpeakerVerificationService takes the offered recording
+                               ─▶ [voice-inference] embed + cosine vs EVERY profile (best match)
+                               ─▶ SpeakerVerificationCompleted(verified, score, speaker_name)
+                                    ─▶ ActivationService: ACTIVE │ INTERFACE_READY (retry) │ STANDBY (3 failures)
+(no recording, e.g. SIMULATION button ─▶ VoicePrompt "say the phrase once more" ─▶ mode VERIFICATION)
 ACTIVE ─▶ mode DICTATION ─▶ Utterance ─▶ SpeechRecognitionService
-     ─▶ [voice-inference] speaker check ─▶ owner? ─▶ faster-whisper ─▶ SpeechRecognized(text)
-          ─▶ MainWindow transcript list ("Recognized: …"). Nothing subscribes to execute it.
+     ─▶ [voice-inference] faster-whisper (vocabulary hotwords) ─▶ words? ─▶ speaker check ─▶ enrolled?
+          ─▶ SpeechRecognized(text, speaker_name) ─▶ transcript list ("Recognized (name): …")
+             Nothing subscribes to execute it.
 ```
+
+Every recording is checked on its own; audio from different moments is never combined
+(ADR-029).
 
 No event carries audio. Sentences reach the services only through the in-memory
 `UtteranceSink`, so the audit log, the UI and future subscribers cannot store audio by accident.
@@ -202,9 +212,10 @@ voice/gesture ─▶ CommandRequested(event) ─▶ CommandRouter ─▶ Command
 
 * SQLite file `data/optimus.db`; schema versioned with `PRAGMA user_version`.
 * Only short text records are stored, never raw audio or video by default.
-* Phase 3: the voice profile (one averaged voiceprint) is DPAPI-encrypted in
-  `data/voice_profile.bin`. Enrollment and verification audio stays in memory only.
-  Transcripts are shown in the UI but never written to the log or the database.
+* Phase 3: the voice profiles (name, role and one averaged voiceprint per person) are
+  DPAPI-encrypted in `data/voice_profile.bin`. All audio stays in memory only. Instruction
+  transcripts are shown in the UI but never written to the log or the database; phrase-spotting
+  transcripts are not even shown.
 * `data/`, `.env`, `*.wav` and `models/*` are git-ignored.
 
 ## 7. Error handling

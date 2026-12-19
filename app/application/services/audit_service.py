@@ -22,6 +22,7 @@ from app.domain.events.voice_events import (
     MicrophoneStatusChanged,
     SpeakerEnrollmentCompleted,
     SpeakerEnrollmentStarted,
+    SpeakerProfileStatusChanged,
     SpeechEngineStatusChanged,
     VoiceEngineStatusChanged,
 )
@@ -39,9 +40,12 @@ def _describe(event: Event) -> tuple[str, str] | None:
         why = f" ({event.message})" if event.message else ""
         return "security", f"verified={event.verified} score={event.score:.2f}{why}"
     if isinstance(event, SpeakerEnrollmentStarted):
-        return "security", f"voice enrollment started ({event.total_samples} samples)"
+        who = f" for {event.name}" if event.name else ""
+        return "security", f"voice enrollment started{who} ({event.total_samples} recordings)"
     if isinstance(event, SpeakerEnrollmentCompleted):
         return "security", f"voice enrollment success={event.success}: {event.message}"
+    if isinstance(event, SpeakerProfileStatusChanged):
+        return "security", f"voice profiles: {event.profile_count} ({event.message})"
     if isinstance(event, SpeechEngineStatusChanged):
         return "voice", f"{event.component} model available={event.available}: {event.message}"
     # SpeechRecognized is deliberately NOT audited: transcripts are private.

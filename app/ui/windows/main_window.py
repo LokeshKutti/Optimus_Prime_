@@ -76,6 +76,7 @@ from app.integrations.simulated_voice import SimulatedVoiceInput
 from app.ui.components import AssistantVisualizer, LevelMeter, StageTracker, StatusIndicator
 from app.ui.qt_event_bridge import QtEventBridge
 from app.ui.theme import INDICATOR_OFF, INDICATOR_ON, STATE_COLORS
+from app.ui.windows.profiles_dialog import ProfilesDialog
 from app.ui.windows.voice_settings_dialog import SaveSettings, VoiceSettingsDialog
 
 logger = logging.getLogger(__name__)
@@ -89,9 +90,9 @@ _ANNOUNCEMENT_MS = 3000
 
 _HINTS: dict[AppState, str] = {
     AppState.INITIALIZING: "Starting up…",
-    AppState.STANDBY: "Waiting for {wake}…",
+    AppState.STANDBY: "Say “{wake}, {activation}”…",
     AppState.INTERFACE_READY: "Awaiting activation phrase… (say “{activation}”)",
-    AppState.AUTHENTICATING: "Verifying speaker… say a short sentence in your normal voice.",
+    AppState.AUTHENTICATING: "Verifying your voice…",
     AppState.ACTIVE: "Assistant ready. Speak an instruction: it is shown below, never executed (Phase 3).",
     AppState.EXECUTING: "Executing a command…",
     AppState.SUSPENDED: "EMERGENCY STOP: everything is paused. Press Resume to return to standby.",
@@ -113,9 +114,9 @@ _QUIET_EVENTS = (WakeWordScoreUpdated, SpeechActivityChanged)
 
 _MODE_TEXT: dict[ListeningMode, str] = {
     ListeningMode.OFF: "nothing (mic closed)",
-    ListeningMode.VERIFICATION: "LISTENING... (verification sentence)",
+    ListeningMode.VERIFICATION: "LISTENING... (verification phrase)",
     ListeningMode.DICTATION: "LISTENING... (instructions)",
-    ListeningMode.ENROLLMENT: "LISTENING... (enrollment sentences)",
+    ListeningMode.ENROLLMENT: "LISTENING... (enrollment)",
 }
 
 
@@ -137,6 +138,7 @@ class MainWindow(QMainWindow):
         self._enrollment = enrollment
         self._save_settings = save_settings
         self._voice_dialog: VoiceSettingsDialog | None = None
+        self._profiles_dialog: ProfilesDialog | None = None
         self._listening_mode = ListeningMode.OFF
         self._listening_phrases: tuple[PhraseId, ...] = ()
         self._simulated_verification = settings.speaker_verification.mode == "simulated"
@@ -239,10 +241,13 @@ class MainWindow(QMainWindow):
         self.event_log.setMaximumHeight(130)
         footer.addWidget(self.event_log, stretch=1)
         controls = QVBoxLayout()
+        self.profiles_button = QPushButton("Voice profiles")
+        self.profiles_button.setToolTip("See who is enrolled; enroll your voice or add a person")
+        self.profiles_button.clicked.connect(self.open_profiles)
+        self.profiles_button.setEnabled(self._enrollment is not None)
         self.voice_settings_button = QPushButton("Voice Settings")
-        self.voice_settings_button.setToolTip("Enroll your voice; choose the speech model and language")
+        self.voice_settings_button.setToolTip("Choose the speech model, language and speaker threshold")
         self.voice_settings_button.clicked.connect(self.open_voice_settings)
-        self.voice_settings_button.setEnabled(self._enrollment is not None)
         self.mic_button = QPushButton()
         self.mic_button.clicked.connect(self._toggle_microphone)
         self.sleep_button = QPushButton("Sleep")
@@ -257,7 +262,7 @@ class MainWindow(QMainWindow):
         self.emergency_button.setToolTip("Immediately pause all automation and input (Ctrl+Shift+X)")
         self.emergency_button.clicked.connect(self._on_emergency_stop)
         row = QHBoxLayout()
-        for button in (self.voice_settings_button, self.mic_button, self.sleep_button,
+        for button in (self.profiles_button, self.voice_settings_button, self.mic_button, self.sleep_button,
                        self.resume_button, self.quit_button):
             row.addWidget(button)
         controls.addLayout(row)
@@ -351,7 +356,8 @@ class MainWindow(QMainWindow):
             layout.addWidget(self.sim_verify_button)
             layout.addWidget(self.sim_reject_button)
         else:
-            note = QLabel("Speaker verification is REAL: after the activation phrase, speak a sentence.")
+            note = QLabel("Speaker verification is REAL: these buttons cannot verify anyone. "
+                          "After the activation button, say “Optimus Prime, roll on”.")
             note.setObjectName("subtitle")
             note.setWordWrap(True)
             layout.addWidget(note)
@@ -379,18 +385,28 @@ class MainWindow(QMainWindow):
             logger.warning("Action rejected: %s", exc)
             self.statusBar().showMessage(f"Not allowed: {exc}", 6000)
 
-    def open_voice_settings(self) -> None:
+    def open_profiles(self) -> None:
         if self._enrollment is None:
             return
+        if self._profiles_dialog is None:
+            activation = self._settings.activation
+            self._profiles_dialog = ProfilesDialog(
+                enrollment=self._enrollment, bridge=self._bridge,
+                activation_hint=f"{activation.wake_phrase.title()}, {activation.activation_phrase.lower()}",
+                parent=self)
+        self._profiles_dialog.refresh()
+        self._profiles_dialog.show()
+        self._profiles_dialog.raise_()
+        self._profiles_dialog.activateWindow()
+
+    def open_voice_settings(self) -> None:
         if self._voice_dialog is None:
             speech = self._settings.speech_recognition
             self._voice_dialog = VoiceSettingsDialog(
-                enrollment=self._enrollment, bridge=self._bridge, whisper_models=WHISPER_MODELS,
+                whisper_models=WHISPER_MODELS,
                 current_model=speech.model, current_language=speech.language,
                 current_threshold=self._settings.speaker_verification.threshold,
                 save_settings=self._save_settings, parent=self)
-            self._enrollment.publish_profile_status()  # fill the new dialog's status line
-        self._voice_dialog.refresh()
         self._voice_dialog.show()
         self._voice_dialog.raise_()
         self._voice_dialog.activateWindow()
@@ -450,8 +466,10 @@ class MainWindow(QMainWindow):
         elif isinstance(event, SpeakerVerificationCompleted):
             simulated = " [SIMULATED]" if event.source == "simulation" else ""
             if event.verified:
-                self.speaker_indicator.set_status(f"IDENTITY VERIFIED (score {event.score:.2f}){simulated}", _GOOD)
-                self._announce("Identity verified.")
+                who = f": {event.speaker_name}" if event.speaker_name else ""
+                self.speaker_indicator.set_status(
+                    f"IDENTITY VERIFIED{who} (score {event.score:.2f}){simulated}", _GOOD)
+                self._announce(f"Welcome, {event.speaker_name}." if event.speaker_name else "Identity verified.")
             else:
                 why = f": {event.message}" if event.message else ""
                 self.speaker_indicator.set_status(
@@ -461,7 +479,8 @@ class MainWindow(QMainWindow):
             self.hint_label.setText(event.message)
         elif isinstance(event, SpeakerProfileStatusChanged):
             if event.enrolled:
-                self.profile_indicator.set_status(event.message, _GOOD)
+                count = event.profile_count
+                self.profile_indicator.set_status(f"{count} {'person' if count == 1 else 'people'} enrolled", _GOOD)
             else:
                 self.profile_indicator.set_status(event.message, _BAD)
         elif isinstance(event, SpeakerEnrollmentStarted):
@@ -477,7 +496,8 @@ class MainWindow(QMainWindow):
                        else "speaker NOT checked [SIMULATED mode]")
             self.speech_status_label.setText(
                 f"TRANSCRIPTION COMPLETE in {event.processing_seconds:.1f} s ({checked})")
-            self._add_transcript(f"Recognized: {event.text}")
+            who = f" ({event.speaker_name})" if event.speaker_name else ""
+            self._add_transcript(f"Recognized{who}: {event.text}")
         elif isinstance(event, SpeechRecognitionFailed):
             self.speech_status_label.setText(event.reason)
         elif isinstance(event, MicrophoneStatusChanged):

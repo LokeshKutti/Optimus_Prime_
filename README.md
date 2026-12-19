@@ -5,16 +5,16 @@ with your voice, your enrolled speaker identity, and hand gestures captured by y
 smartphone camera. No cloud LLMs, paid APIs, or subscriptions are required.
 
 > **Current status: Phase 3 (Speaker verification & speech-to-text).**
-> * **Voice enrollment:** implemented, with an encrypted local voice profile.
-> * **Real speaker verification** after "ROLL ON!" (SpeechBrain): only the enrolled owner
->   reaches ACTIVE; there is no bypass.
-> * **Speech-to-text** while ACTIVE (faster-whisper, CPU): recognized sentences are
->   **displayed only, never executed**.
+> * **Say "Optimus Prime, roll on":** the phrases are heard by the local speech model, and
+>   the same recording verifies your voice (SpeechBrain). No extra sentence; no bypass.
+> * **Named voice profiles:** the first person enrolled is the owner; only the verified owner
+>   can add or remove people. A small **Voice profiles** window shows who is enrolled.
+> * **Speech-to-text** while ACTIVE (faster-whisper, CPU): short instructions such as
+>   "Open Chrome" are **displayed only, never executed**.
 > * **Tested** with real models on synthetic voices. **Testing with your own voice is still
 >   needed** ([manual test](docs/PHASE_3_SPEAKER_VERIFICATION_AND_STT.md#13-manual-microphone-test-with-your-voice)).
-> * **The wake phrases "OPTIMUS PRIME" / "ROLL ON" still need trained models**
->   ([how](docs/PHASE_2_VOICE_ACTIVATION.md#5-custom-phrase-training)). Until then, trigger
->   them with the labelled **SIMULATION** panel.
+> * Trained wake-word models are optional ([how](docs/PHASE_2_VOICE_ACTIVATION.md#5-custom-phrase-training)):
+>   lighter on the CPU than speech recognition.
 > * **Not implemented yet:** commands, camera, gestures and Chrome control.
 
 ---
@@ -29,9 +29,9 @@ smartphone camera. No cloud LLMs, paid APIs, or subscriptions are required.
 | Microphone capture, device selection, reconnection, mic on/off | ✅ Phase 2 |
 | Wake-word engine with per-state phrase gating, thresholds, cooldown | ✅ Phase 2 |
 | Start hidden in system tray, window appears on wake phrase | ✅ Phase 2 |
-| Custom "OPTIMUS PRIME" / "ROLL ON" models | ⛔ need training (Phase 2 guide) |
-| Voice enrollment, encrypted voice profile (DPAPI), re-enrollment | ✅ Phase 3 |
-| Speaker verification (probabilistic, SpeechBrain ECAPA), every ACTIVE sentence checked | ✅ Phase 3 (calibrate with your voice) |
+| Custom "OPTIMUS PRIME" / "ROLL ON" models | optional (Phase 2 guide); without them the speech model hears the phrases |
+| Named voice profiles (owner / members), encrypted (DPAPI), Voice profiles window | ✅ Phase 3 |
+| Speaker verification on the "ROLL ON" recording; every ACTIVE instruction checked | ✅ Phase 3 (calibrate with your voice) |
 | Speech-to-text (faster-whisper, local CPU), transcripts shown in the UI | ✅ Phase 3 (display only) |
 | Anti-spoofing (recordings / cloned voices) | ⏳ later |
 | Allowlisted command registry, app launching, desktop automation | ⏳ Phase 4+ |
@@ -123,24 +123,24 @@ effect without reinstalling.
 python -m app.main          # or simply: optimus-prime
 ```
 
-On first start, **Voice Settings** opens: enroll your voice (5 short sentences).
-With trained wake-word models and an enrolled profile, the app starts **hidden in the system
-tray**: say "OPTIMUS PRIME!" to open it, then "ROLL ON!", then a short sentence to verify
-your voice. See [docs/PHASE_2_VOICE_ACTIVATION.md](docs/PHASE_2_VOICE_ACTIVATION.md) for
+On first start, **Voice profiles** opens: enroll your voice (12 short prompts, about a
+minute). With a profile enrolled, the app starts **hidden in the system tray**: say
+**"Optimus Prime, roll on"** to open it and verify your voice in one go. See [docs/PHASE_2_VOICE_ACTIVATION.md](docs/PHASE_2_VOICE_ACTIVATION.md) for
 microphone setup and [docs/PHASE_3_SPEAKER_VERIFICATION_AND_STT.md](docs/PHASE_3_SPEAKER_VERIFICATION_AND_STT.md)
 for enrollment, verification and speech-to-text.
 
-Without trained wake-word models, use the **SIMULATION** panel for the two phrases. The
-speaker check is real and uses the microphone:
-1. *Simulate "OPTIMUS PRIME!"* → INTERFACE_READY (returns to STANDBY after 30 s)
-2. *Simulate "ROLL ON!"* → AUTHENTICATING. Say a short sentence → IDENTITY VERIFIED → ACTIVE
-3. Speak an instruction. It appears as "Recognized: …" (nothing is executed)
-4. **EMERGENCY STOP** (or `Ctrl+Shift+X`) → SUSPENDED. Press *Resume* to return to STANDBY.
+1. Say "Optimus Prime, roll on" → IDENTITY VERIFIED: your name → ACTIVE
+   (or say "Optimus Prime", then "Roll on", separately).
+2. Say an instruction ("Open Chrome"). It appears as "Recognized (name): …" (nothing is executed).
+3. **EMERGENCY STOP** (or `Ctrl+Shift+X`) → SUSPENDED. Press *Resume* to return to STANDBY.
+
+The labelled **SIMULATION** panel can still trigger the phrases for development; the speaker
+check stays real (you are then asked to say the phrase once more).
 
 Data is written to `data/` (git-ignored):
 * `data/optimus.db`: audit log;
 * `data/logs/optimus.log`: JSON logs (never transcript text);
-* `data/voice_profile.bin`: your voiceprint, encrypted (never audio).
+* `data/voice_profile.bin`: the enrolled voiceprints and names, encrypted (never audio).
 
 ## Running the tests
 
@@ -166,7 +166,7 @@ language and speaker threshold to `config/settings.local.toml`.
 | Phase | Goal |
 |---|---|
 | 2 ✅ | Microphone capture, wake-word engine, two-stage voice activation (custom models: train) |
-| 3 ✅ | Speaker enrollment and verification (SpeechBrain), speech-to-text (faster-whisper), transcripts in the UI (no execution) |
+| 3 ✅ | Phrases by speech, named voice profiles, speaker verification (SpeechBrain), speech-to-text (faster-whisper), transcripts in the UI (no execution) |
 | next | Allowlisted command registry with confirmations, app launching, TTS feedback, anti-spoofing |
 | 4 | FastAPI + WebSocket local server, QR pairing with expiring tokens, WebRTC phone camera |
 | 5 | MediaPipe hand tracking, gesture interpretation, mouse/keyboard mapping |

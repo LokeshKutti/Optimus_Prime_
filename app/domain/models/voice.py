@@ -18,6 +18,18 @@ class PhraseId(str, Enum):
     ACTIVATION = "activation"
 
 
+class SpeakerRole(str, Enum):
+    """What an enrolled person may do.
+
+    OWNER: the first person enrolled on this computer. Only a verified owner may
+    add or remove other people's voice profiles.
+    MEMBER: may activate the assistant and dictate, but not manage profiles.
+    """
+
+    OWNER = "owner"
+    MEMBER = "member"
+
+
 class MicrophoneStatus(str, Enum):
     STOPPED = "STOPPED"          # capture intentionally closed (privacy: mic is off)
     CONNECTING = "CONNECTING"    # trying to open the device

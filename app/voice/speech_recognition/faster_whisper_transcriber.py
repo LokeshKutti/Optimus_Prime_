@@ -12,6 +12,11 @@ CTranslate2 engine. Here it runs:
 
 Each sentence is transcribed independently (``condition_on_previous_text=False``):
 this prevents a mistake in one sentence from repeating in the next.
+
+``hotwords`` tells the model which words to expect. Measured on short
+commands: without it base.en wrote "Open crow", "Open it" and "open brief";
+with example phrases "Open Chrome. Open Edge. Open Brave. ..." it wrote them correctly
+(bare names were not enough at fast speech: "Open Crowe").
 """
 
 from __future__ import annotations
@@ -80,7 +85,8 @@ class FasterWhisperTranscriber:
             raise SpeechModelError(f"Could not load the speech model from {self._model_dir}: {exc}") from exc
         logger.info("Speech model loaded: %s (%s)", self._model_dir.name, self._compute_type)
 
-    def transcribe(self, samples: NDArray[np.int16], sample_rate: int) -> Transcript:
+    def transcribe(self, samples: NDArray[np.int16], sample_rate: int, *, hotwords: str = "",
+                   prompt: str = "") -> Transcript:
         if sample_rate != SAMPLE_RATE:
             raise SpeechModelError(f"Speech model needs {SAMPLE_RATE} Hz audio, got {sample_rate}")
         if self._model is None:
@@ -95,6 +101,8 @@ class FasterWhisperTranscriber:
             vad_filter=True,
             condition_on_previous_text=False,
             without_timestamps=True,
+            hotwords=hotwords or None,
+            initial_prompt=prompt or None,
         )
         parts = [
             segment.text for segment in segments  # the generator does the actual decoding

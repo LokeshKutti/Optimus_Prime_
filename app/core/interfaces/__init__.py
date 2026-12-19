@@ -4,7 +4,9 @@ from app.core.interfaces.audit import AuditEntry, AuditRepository
 from app.core.interfaces.data_protection import DataProtector
 from app.core.interfaces.speaker_verification import (
     EnrollmentOutcome,
+    EnrollmentSample,
     ProfileInfo,
+    ProfileSummary,
     SpeakerProfileManager,
     SpeakerVerifier,
     SpeakerVerifierModel,
@@ -21,8 +23,10 @@ __all__ = [
     "AuditRepository",
     "DataProtector",
     "EnrollmentOutcome",
+    "EnrollmentSample",
     "MicrophoneControl",
     "ProfileInfo",
+    "ProfileSummary",
     "SpeakerProfileManager",
     "SpeakerVerifier",
     "SpeakerVerifierModel",

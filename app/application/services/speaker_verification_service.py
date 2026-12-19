@@ -1,10 +1,15 @@
 """Speaker verification step of the activation sequence (Phase 3).
 
     INTERFACE_READY --"ROLL ON!"--> AUTHENTICATING
-        this service: "say a short sentence" -> voice module captures ONE sentence
-        -> [voice-inference thread] compare with the enrolled profile
-        -> SpeakerVerificationCompleted(verified, score, message)
+        the recording that contained "ROLL ON" (offered by the phrase spotter)
+        -> [voice-inference thread] compare with every enrolled profile
+        -> SpeakerVerificationCompleted(verified, score, message, speaker)
         -> ActivationService: ACTIVE, or back to INTERFACE_READY / STANDBY
+
+The activation phrase itself is the voice sample: no extra sentence. Only
+when there is no recording of it (the SIMULATION button, or a wake-word
+engine that gives no audio) does this service ask the user to say
+"Optimus Prime, roll on" once more and verify that.
 
 Safety rules (an unverified speaker must never reach ACTIVE):
 * No model, no profile, an unreadable profile, a timeout or any error all
@@ -17,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -41,9 +47,10 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class VerificationPolicy:
-    sample_timeout_seconds: float = 10.0   # time to start speaking after "ROLL ON"
-    quality: QualityRequirements = QualityRequirements(min_speech_seconds=1.0)
-    prompt: str = "Say a short sentence to verify your voice, e.g. \u201cOptimus Prime, it is me.\u201d"
+    sample_timeout_seconds: float = 10.0   # time to start speaking (only when no phrase recording exists)
+    quality: QualityRequirements = QualityRequirements(min_speech_seconds=0.4)
+    prompt: str = "Say \u201cOptimus Prime, roll on\u201d once more to verify your voice."
+    phrase_sample_max_age_seconds: float = 5.0  # a phrase recording older than this is not used
 
 
 class SpeakerVerificationService:
@@ -59,6 +66,7 @@ class SpeakerVerificationService:
         *,
         unavailable_reason: str = "",
         scheduler: Scheduler = thread_timer_scheduler,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._bus = event_bus
         self._state = state_manager
@@ -72,6 +80,8 @@ class SpeakerVerificationService:
         self._attempt = 0
         self._awaiting = False
         self._timer: Cancellable | None = None
+        self._clock = clock
+        self._phrase_sample: tuple[Utterance, float] | None = None
         self._unsubscribe: Callable[[], None] | None = None
 
     # ------------------------------------------------------------ lifecycle
@@ -130,16 +140,33 @@ class SpeakerVerificationService:
             return VerificationResult(False, 0.0, "unavailable", f"Speaker verification unavailable: {reason}")
         return self._verifier.verify(utterance.samples, utterance.sample_rate)
 
+    def offer_phrase_sample(self, utterance: Utterance) -> None:
+        """The recording in which the activation phrase was heard (call BEFORE publishing
+        ActivationPhraseDetected). It becomes the verification sample, so the user does
+        not have to say anything else."""
+        with self._lock:
+            self._phrase_sample = (utterance, self._clock())
+
+    def _take_phrase_sample(self) -> Utterance | None:
+        with self._lock:
+            offered, self._phrase_sample = self._phrase_sample, None
+        if offered is None:
+            return None
+        utterance, at = offered
+        if self._clock() - at > self._policy.phrase_sample_max_age_seconds:
+            return None
+        return utterance
+
     def handle_sample(self, utterance: Utterance) -> None:
-        """A sentence captured in VERIFICATION mode (called on the voice-worker thread)."""
+        """A recording captured in VERIFICATION mode (called on the voice-worker thread)."""
         with self._lock:
             if not self._awaiting:
                 return
             attempt = self._attempt
         problem = quality_problem(utterance, self._policy.quality)
         if problem is not None:
-            # Not a failed attempt: e.g. the tail of "ROLL ON" or a cough. Keep waiting.
-            self._bus.publish(VoicePrompt(source=self.SOURCE, message=f"{problem} Please say a full sentence."))
+            # Not a failed attempt: e.g. a cough. Keep waiting.
+            self._bus.publish(VoicePrompt(source=self.SOURCE, message=f"{problem} {self._policy.prompt}"))
             return
         with self._lock:
             if not self._awaiting or attempt != self._attempt:
@@ -167,7 +194,13 @@ class SpeakerVerificationService:
             return
         info = self._verifier.profile_info()
         if not info.enrolled:
+            self._take_phrase_sample()
             self._finish(attempt, VerificationResult(False, 0.0, "no-profile", info.message))
+            return
+        sample = self._take_phrase_sample()
+        if sample is not None and quality_problem(sample, self._policy.quality) is None:
+            self._bus.publish(SpeakerVerificationStarted(source=self.SOURCE, message="VERIFYING SPEAKER..."))
+            self._worker.submit("verify speaker", lambda: self._finish(attempt, self.check(sample)))
             return
         with self._lock:
             self._awaiting = True
@@ -185,7 +218,7 @@ class SpeakerVerificationService:
             self._awaiting = False
             self._timer = None
         self._finish(attempt, VerificationResult(False, 0.0, "timeout",
-                                                 "No speech heard: say a sentence right after the activation phrase."))
+                                                 "No speech heard: say \u201cOptimus Prime, roll on\u201d again."))
 
     def _finish(self, attempt: int, result: VerificationResult) -> None:
         with self._lock:
@@ -198,6 +231,8 @@ class SpeakerVerificationService:
             verified=result.verified,
             score=result.score,
             message=result.message,
+            speaker_id=result.speaker_id,
+            speaker_name=result.speaker_name,
         ))
 
     def _cancel_timer(self) -> None:

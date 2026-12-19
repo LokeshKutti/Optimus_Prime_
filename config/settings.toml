@@ -23,6 +23,10 @@ file_name = "optimus.db"
 # The phrases are configuration, not code, so they can change without editing Python.
 wake_phrase = "OPTIMUS PRIME"
 activation_phrase = "ROLL ON"
+# How the phrases are heard: "auto" (trained wake-word models if installed,
+# otherwise the local speech model), "wake_word" (models only) or "speech".
+# With speech, saying "Optimus Prime, roll on" also verifies your voice.
+phrase_detection = "auto"
 # Return from INTERFACE_READY to STANDBY if "ROLL ON" is not heard within this time.
 interface_ready_timeout_seconds = 30
 # Speaker-verification failures allowed before returning to STANDBY.
@@ -79,10 +83,12 @@ profile_file = "voice_profile.bin"
 # Cosine similarity (-1..1) needed to accept a voice. Higher = stricter
 # (fewer impostors accepted, but more false rejections of you).
 threshold = 0.45
+# Enrollment quality: how similar each recording must be to the others.
 min_enrollment_consistency = 0.5
-enrollment_samples = 5
+min_short_enrollment_consistency = 0.35
+# Only used when "ROLL ON" left no recording (e.g. the SIMULATION button).
 sample_timeout_seconds = 10.0
-min_sample_seconds = 1.0
+min_sample_seconds = 0.4
 # Check that EVERY sentence spoken while ACTIVE is yours before transcribing it.
 verify_each_utterance = true
 
@@ -99,3 +105,6 @@ beam_size = 5
 cpu_threads = 0
 timeout_seconds = 20.0
 duplicate_window_seconds = 3.0
+# Example phrases the speech model should expect, so app names are spelled correctly.
+# Whole phrases ("Open Chrome.") work better than bare names ("Chrome").
+vocabulary = "Open Chrome. Open Edge. Open Brave. Open Firefox. Open Notepad. Open Spotify. Open YouTube. Open File Explorer. Open VS Code. Open WhatsApp. Open Claude. Open Settings. Close this window."

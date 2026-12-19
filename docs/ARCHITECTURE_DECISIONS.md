@@ -44,7 +44,7 @@ the ActivationService moves to SUSPENDED. Leaving SUSPENDED always goes to STAND
 **Consequences.** After a stop, the user must repeat wake phrase → "ROLL ON!" → verification.
 This is safer than resuming straight into ACTIVE.
 
-## ADR-006: Speaker verification runs on the "ROLL ON!" utterance (superseded by ADR-022)
+## ADR-006: Speaker verification runs on the "ROLL ON!" utterance (superseded by ADR-022, restored by ADR-029)
 **Context.** The brief says: wake phrase → interface → verify speaker → second phrase.
 Verification could run on the wake phrase, on the second phrase, or on both.
 **Decision.** INTERFACE_READY → (phrase heard) → AUTHENTICATING → ACTIVE. The audio that
@@ -143,7 +143,7 @@ the verifier. Phase 2's `BypassSpeakerVerifier` sets `bypassed=True`, which the 
 **Decision.** `ui.start_hidden = true` takes effect only if voice activation loaded and a system tray
 exists; otherwise the window is shown. Closing the window hides it to the tray, and Quit is in the tray menu.
 
-## ADR-022: Verify a sentence spoken after "ROLL ON!" (Phase 3)
+## ADR-022: Verify a sentence spoken after "ROLL ON!" (Phase 3, superseded by ADR-029)
 **Context.** "ROLL ON" lasts under a second. Speaker embeddings from that little audio are unreliable.
 **Decision.** In AUTHENTICATING, the assistant asks for a short sentence (at least 1 s of speech,
 10 s timeout) and verifies that. A sentence that is too short is not counted as a failed attempt.
@@ -173,8 +173,9 @@ transcription one at a time, and drops the oldest job when overloaded.
 by one thread only, and the UI thread never waits.
 
 ## ADR-026: SpeechBrain ECAPA + cosine similarity; leave-one-out enrollment check
+(Enrollment content changed by ADR-032; profiles per person by ADR-031.)
 **Decision.**
-* The profile is the normalised mean of 5 enrollment embeddings.
+* The profile is the normalised mean of the enrollment embeddings.
 * Verification uses cosine similarity against a configurable threshold (default 0.45,
   calibrated per user).
 * Enrollment fails if any sample's similarity to the mean of the *other* samples is below
@@ -195,6 +196,59 @@ by one thread only, and the UI thread never waits.
 * No key to store, no new dependency, and tamper detection.
 * **Limit:** it does not protect against malware running as the same user.
   Raw audio is never stored, so the profile is the only biometric data at rest.
+
+## ADR-029: Verify the "ROLL ON" recording itself; never combine recordings (Phase 3 update)
+**Context.** The owner tested the first release on a real microphone and did not want an extra
+sentence after "ROLL ON". Measured on synthetic voices with the improved enrollment (ADR-032),
+"Roll on" alone scored 0.65–0.68 for the enrolled voice and 0.22–0.35 for others.
+**Decision.**
+* The recording in which "ROLL ON" was heard is handed to verification before
+  `ActivationPhraseDetected` is published, and is the verification sample.
+* Only when no recording exists (SIMULATION button, wake-word engine) is the user asked to say
+  "Optimus Prime, roll on" once more.
+* Audio from different moments is never combined: the owner's "Optimus Prime" joined to a
+  stranger's "Roll on" scored 0.76–0.81. Every recording must pass on its own.
+
+## ADR-030: Hear the phrases with the speech model when no wake-word models exist
+**Context.** Custom wake-word models still need training (ADR-007); until then the phrases came
+from SIMULATION buttons.
+**Decision.**
+* `activation.phrase_detection = "auto"`: trained models if installed, otherwise
+  `PhraseSpottingService` transcribes STANDBY / INTERFACE_READY recordings with faster-whisper
+  and finds the phrases with a tolerant matcher.
+* The model is given the phrase as hotwords and as the initial prompt. On fast synthetic speech,
+  hotwords alone gave "Off team is Prime, roll on"; both together recognised every case, with
+  0 false matches in 231 other recordings.
+* These transcripts are only matched, never published, shown, logged or stored.
+* One unchanged listening plan covers STANDBY and INTERFACE_READY, so the switch between them
+  does not reset the segmenter and cut off "roll on".
+**Trade-off.** About 1 s from the end of the phrase to INTERFACE_READY, and some CPU use while
+people talk near the computer. A trained wake-word model is lighter and remains supported.
+
+## ADR-031: Named voice profiles with an owner
+**Context.** The project will be shared; several people may use one computer.
+**Decision.**
+* `data/voice_profile.bin` (format 2) holds a list of profiles: id, name, role, voiceprint.
+  Format 1 (one unnamed owner) is still read, as "Owner".
+* Verification compares with every profile and reports the best match by name.
+* The first person enrolled is the **owner**. Adding or removing people requires the owner,
+  verified by voice in the current ACTIVE period. Anyone verified may re-enroll themselves.
+  The owner's profile can only be removed last.
+**Trade-off.** More enrolled people means more chances that one of them resembles an impostor;
+the threshold applies to the best match.
+
+## ADR-032: Enroll the phrase and short commands; vocabulary as example phrases
+**Context.** On a real microphone, 1.1–1.6 s instructions scored 0.07–0.64 against a profile
+built from 5 long sentences (threshold 0.45), so many were rejected.
+**Decision.**
+* The enrollment script has 12 recordings: the activation phrase (4), six short commands and
+  two sentences. Short recordings have their own consistency bar (0.35; long 0.5).
+  Measured: the enrolled voice's lowest score on unseen short commands rose from 0.55 to 0.64;
+  other voices stayed ≤ 0.42.
+* Instructions are transcribed first; recordings with no words are reported as noise, not as
+  an unverified voice.
+* `speech_recognition.vocabulary` is passed as hotwords. Example phrases ("Open Chrome.") work;
+  bare names did not at fast speech ("Open Crowe").
 
 ---
 

@@ -47,6 +47,9 @@ class SpeakerVerificationCompleted(Event):
     score: float
     # Why it failed (or how it passed), for the user, e.g. "VOICE PROFILE NOT ENROLLED".
     message: str = ""
+    # The enrolled person whose voice matched (empty when not verified).
+    speaker_id: str = ""
+    speaker_name: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)

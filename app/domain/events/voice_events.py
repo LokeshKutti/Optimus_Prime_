@@ -90,14 +90,18 @@ class SpeechEngineStatusChanged(Event):
 
 @dataclass(frozen=True, kw_only=True)
 class SpeakerProfileStatusChanged(Event):
+    """The set of enrolled voice profiles changed (or was read at start-up)."""
+
     enrolled: bool
     message: str
+    profile_count: int = 0
 
 
 @dataclass(frozen=True, kw_only=True)
 class SpeakerEnrollmentStarted(Event):
     total_samples: int
     prompt: str  # the first sentence to read
+    name: str = ""          # whose profile is being recorded
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -147,6 +151,7 @@ class SpeechRecognized(Event):
     audio_seconds: float
     processing_seconds: float
     speaker_score: float | None
+    speaker_name: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)

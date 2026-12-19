@@ -2,7 +2,7 @@
 
 The tray icon colour follows the state, so microphone/assistant status stays
 visible even when the window is hidden. Its menu gives the essential controls:
-show window, microphone on/off, emergency stop, quit.
+show window, voice profiles, microphone on/off, emergency stop, quit.
 """
 
 from __future__ import annotations
@@ -45,6 +45,7 @@ class AssistantTray(QSystemTrayIcon):
         quit_app: Callable[[], None],
         microphone: MicrophoneControl | None,
         parent: QWidget | None = None,
+        open_profiles: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(_icon(STATE_COLORS[AppState.INITIALIZING]), parent)
         self._app_name = app_name
@@ -53,6 +54,8 @@ class AssistantTray(QSystemTrayIcon):
 
         menu = QMenu()
         menu.addAction("Show window", show_window)
+        if open_profiles is not None:
+            menu.addAction("Voice profiles\u2026", open_profiles)
         self._mic_action: QAction | None = None
         if microphone is not None:
             self._mic_action = menu.addAction("", self._toggle_microphone)

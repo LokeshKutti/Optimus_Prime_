@@ -89,6 +89,7 @@ def main() -> int:
             emergency_stop=lambda: container.activation_service.request_emergency_stop(source="tray"),
             quit_app=qt_app.quit,
             microphone=container.voice,
+            open_profiles=lambda: (window.reveal(), window.open_profiles()),
         )
         tray.show()
         # Keep running in the tray when the window is closed, so the wake phrase can reopen it.
@@ -109,10 +110,10 @@ def main() -> int:
         logger.info("Started hidden in the system tray; say the wake phrase to open the interface")
     else:
         if container.settings.ui.start_hidden:
-            logger.info("Showing the window: wake-word detection, the tray or a voice profile is missing")
+            logger.info("Showing the window: phrase detection, the tray or a voice profile is missing")
         window.show()
         if not enrolled and container.speaker_verification is not None:
-            window.open_voice_settings()  # first run: guide the owner to enrollment
+            window.open_profiles()  # first run: guide the owner to enrollment
 
     try:
         exit_code = qt_app.exec()  # runs the Qt event loop until Quit

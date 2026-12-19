@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from app.application.services.speaker_enrollment_service import EnrollmentNotAllowedError
+from app.application.services.speaker_enrollment_service import ENROLLMENT_SCRIPT, EnrollmentNotAllowedError
 from app.bootstrap import build_container
 from app.core.errors import AudioDeviceError, SpeechModelError
 from app.domain.events.system_events import AssistantActivated, SpeakerVerificationCompleted, StateChanged
@@ -48,7 +48,7 @@ from tests.voice_fakes import (
     chunk,
     wait_until,
 )
-from tests.voice_rig import Rig, make_rig
+from tests.voice_rig import OWNER_ID, Rig, make_rig
 
 pytestmark = pytest.mark.integration
 
@@ -85,15 +85,18 @@ def test_01_successful_voice_enrollment(new_user: Rig) -> None:
     enrollment = rig.container.speaker_enrollment
     assert not enrollment.is_enrolled()
     assert rig.log.of(SpeakerProfileStatusChanged)[-1].message == "VOICE PROFILE NOT ENROLLED"
-    enrollment.start_enrollment()
+    enrollment.start_enrollment("Alex")
     assert wait_until(lambda: rig.log.of(ListeningModeChanged)[-1].mode is ListeningMode.ENROLLMENT)
-    for _ in range(5):
+    for _ in ENROLLMENT_SCRIPT:
         rig.speak(OWNER_VOICE, seconds=2.0)
     assert wait_until(lambda: bool(rig.log.of(SpeakerEnrollmentCompleted)))
     completed = rig.log.of(SpeakerEnrollmentCompleted)[-1]
     assert completed.success, completed.message
     assert enrollment.is_enrolled()
-    assert sum(p.accepted for p in rig.log.of(SpeakerEnrollmentProgress)) == 5
+    (owner,) = enrollment.profile_info().profiles
+    assert owner.name == "Alex" and owner.role.value == "owner"     # the first person is the owner
+    assert sum(p.accepted for p in rig.log.of(SpeakerEnrollmentProgress)) == len(ENROLLMENT_SCRIPT)
+    assert wait_until(lambda: rig.log.of(SpeakerProfileStatusChanged)[-1].profile_count == 1)
     assert wait_until(lambda: rig.log.of(ListeningModeChanged)[-1].mode is ListeningMode.WAKE_PHRASE)
     assert not list((rig.container.settings.data_dir).glob("*.wav"))   # no recordings stored
     activate(rig)                                       # the new profile works
@@ -102,9 +105,9 @@ def test_01_successful_voice_enrollment(new_user: Rig) -> None:
 
 def test_02_poor_audio_is_rejected_during_enrollment(new_user: Rig) -> None:
     rig = new_user
-    rig.container.speaker_enrollment.start_enrollment()
+    rig.container.speaker_enrollment.start_enrollment("Alex")
     assert wait_until(lambda: rig.log.of(ListeningModeChanged)[-1].mode is ListeningMode.ENROLLMENT)
-    rig.speak(OWNER_VOICE, seconds=0.8)                 # too short
+    rig.speak(OWNER_VOICE, seconds=0.35)                # too short, even for "Roll on"
     rig.speak(CLIPPED_VOICE, seconds=2.0)               # distorted
     assert wait_until(lambda: len(rig.log.of(SpeakerEnrollmentProgress)) == 2)
     progress = rig.log.of(SpeakerEnrollmentProgress)
@@ -117,9 +120,10 @@ def test_02_poor_audio_is_rejected_during_enrollment(new_user: Rig) -> None:
 
 def test_02b_mixed_voices_do_not_create_a_profile(new_user: Rig) -> None:
     rig = new_user
-    rig.container.speaker_enrollment.start_enrollment()
+    rig.container.speaker_enrollment.start_enrollment("Alex")
     assert wait_until(lambda: rig.log.of(ListeningModeChanged)[-1].mode is ListeningMode.ENROLLMENT)
-    for voice in (OWNER_VOICE, OWNER_VOICE, OWNER_VOICE, STRANGER_VOICE, STRANGER_VOICE):
+    voices = [OWNER_VOICE] * (len(ENROLLMENT_SCRIPT) - 3) + [STRANGER_VOICE] * 3
+    for voice in voices:
         rig.speak(voice)
     assert wait_until(lambda: bool(rig.log.of(SpeakerEnrollmentCompleted)))
     assert not rig.log.of(SpeakerEnrollmentCompleted)[-1].success
@@ -128,14 +132,17 @@ def test_02b_mixed_voices_do_not_create_a_profile(new_user: Rig) -> None:
 
 def test_re_enrollment_requires_the_verified_owner(rig: Rig) -> None:
     enrollment = rig.container.speaker_enrollment
-    with pytest.raises(EnrollmentNotAllowedError, match="verified voice"):
-        enrollment.start_enrollment()                   # a profile exists, nobody verified
+    with pytest.raises(EnrollmentNotAllowedError, match="verified"):
+        enrollment.start_enrollment(profile_id=OWNER_ID)     # a profile exists, nobody verified
+    with pytest.raises(EnrollmentNotAllowedError, match="owner"):
+        enrollment.start_enrollment("Mallory")                # nobody may add themselves
     with pytest.raises(EnrollmentNotAllowedError):
-        enrollment.delete_profile()
+        enrollment.delete_profile(OWNER_ID)
     activate(rig)
     rig.wait_state(AppState.ACTIVE)
-    assert enrollment.can_enroll() == (True, "")
-    enrollment.start_enrollment()                       # now allowed
+    assert enrollment.verified_speaker().name == "Alex"  # type: ignore[union-attr]
+    assert enrollment.can_reenroll(OWNER_ID) == (True, "")
+    enrollment.start_enrollment(profile_id=OWNER_ID)          # now allowed
     enrollment.cancel_enrollment()
 
 
@@ -146,13 +153,14 @@ def test_03_owner_is_verified_and_activates(rig: Rig) -> None:
     rig.wait_state(AppState.ACTIVE)
     result = last_verification(rig)
     assert result.verified and result.source == "speaker-verification:fake-ecapa"
+    assert result.speaker_name == "Alex" and result.speaker_id == OWNER_ID
     assert wait_until(lambda: len(rig.log.of(AssistantActivated)) == 1)
 
 
 def test_04_stranger_is_rejected_and_stays_inactive(rig: Rig) -> None:
     activate(rig, STRANGER_VOICE)
     result = last_verification(rig)
-    assert not result.verified and "does not match" in result.message
+    assert not result.verified and "does not match" in result.message and result.speaker_name == ""
     rig.wait_state(AppState.INTERFACE_READY)            # may retry with "ROLL ON"
     assert rig.log.of(AssistantActivated) == []
 
@@ -172,7 +180,8 @@ def test_verification_tail_of_roll_on_is_not_a_failed_attempt(rig: Rig) -> None:
     rig.wait_state(AppState.INTERFACE_READY)
     rig.say(ACTIVATION_MARKER)
     rig.wait_state(AppState.AUTHENTICATING)
-    rig.speak(OWNER_VOICE, seconds=0.5)                 # too short for verification
+    rig.speak(OWNER_VOICE, seconds=0)                   # one second of silence after "ROLL ON"
+    rig.speak(OWNER_VOICE, seconds=0.35)                # too short for verification
     assert wait_until(lambda: any("Too short" in p.message for p in rig.log.of(VoicePrompt)))
     assert rig.state is AppState.AUTHENTICATING         # still waiting, no attempt used
     rig.speak(OWNER_VOICE)
@@ -212,6 +221,8 @@ def test_06_owner_speech_is_transcribed_and_displayed(rig: Rig) -> None:
     assert wait_until(lambda: bool(rig.log.of(SpeechRecognized)))
     recognized = rig.log.of(SpeechRecognized)[0]
     assert recognized.text == "Open Google Chrome." and recognized.speaker_score == pytest.approx(1.0)
+    assert recognized.speaker_name == "Alex"
+    assert "Chrome" in rig.transcriber.hotwords[-1]     # the app-name vocabulary is passed to the model
     assert rig.state is AppState.ACTIVE                 # ACTIVE -> transcript -> ACTIVE
 
 
@@ -232,7 +243,8 @@ def test_08_noise_and_strangers_are_not_transcribed(rig: Rig) -> None:
     assert wait_until(lambda: len(rig.log.of(SpeechRecognitionFailed)) == 2)
     reasons = [f.reason for f in rig.log.of(SpeechRecognitionFailed)]
     assert "Too loud" in reasons[0] and "speaker not verified" in reasons[1]
-    assert rig.log.of(SpeechRecognized) == [] and rig.transcriber.calls == 0
+    # The stranger's words were transcribed (to tell speech from noise) but never published.
+    assert rig.log.of(SpeechRecognized) == [] and rig.transcriber.calls == 1
 
 
 def test_duplicate_transcripts_are_suppressed(rig: Rig) -> None:
@@ -276,7 +288,7 @@ def test_09_missing_speaker_model_fails_safe(tmp_path: Path) -> None:
     try:
         assert any(e.component == "speaker" and not e.available and "not installed" in e.message
                    for e in events if isinstance(e, SpeechEngineStatusChanged))
-        assert container.speaker_enrollment.can_enroll()[0] is False
+        assert container.speaker_enrollment.can_add_person()[0] is False
         assert wait_until(lambda: backend.open_streams == 1)
         backend.feed(*[chunk(WAKE_MARKER)] * 3)
         assert wait_until(lambda: container.state_manager.state is AppState.INTERFACE_READY)

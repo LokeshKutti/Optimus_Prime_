@@ -52,7 +52,8 @@ def main() -> int:
         verifier = EmbeddingSpeakerVerifier(
             SpeechBrainEcapaEmbedder(settings.resolve_path(speaker.model_dir)),
             SpeakerProfileStore(settings.voice_profile_file, DpapiProtector()),
-            threshold=speaker.threshold, min_enrollment_consistency=speaker.min_enrollment_consistency)
+            threshold=speaker.threshold, min_enrollment_consistency=speaker.min_enrollment_consistency,
+            min_short_consistency=speaker.min_short_enrollment_consistency)
         verifier.load()
         print(f"Speaker model ready. Profile: {verifier.profile_info().message}")
     except OptimusError as exc:
@@ -78,7 +79,7 @@ def main() -> int:
         sample_rate=config.sample_rate, frame_samples=config.chunk_samples,
         min_speech_dbfs=audio.min_speech_dbfs, speech_above_noise_db=audio.speech_above_noise_db,
         end_silence_seconds=audio.end_silence_seconds, max_utterance_seconds=audio.max_utterance_seconds))
-    enrollment_rules = EnrollmentPolicy().quality
+    enrollment_rules = EnrollmentPolicy().short_quality
     verification_rules = QualityRequirements(min_speech_seconds=settings.speaker_verification.min_sample_seconds)
 
     print(f"\nSpeak sentences for {args.seconds:.0f} s (Ctrl+C to stop). Nothing is saved.\n")
@@ -99,11 +100,13 @@ def main() -> int:
             print(f"    verification: {quality_problem(utterance, verification_rules) or 'OK'}")
             if verifier is not None:
                 result = verifier.verify(utterance.samples, utterance.sample_rate)
-                print(f"    speaker:      score {result.score:.3f} -> "
-                      f"{'VERIFIED' if result.verified else 'rejected'} ({result.message})")
+                who = f" as {result.speaker_name}" if result.verified else ""
+                print(f"    speaker:      best score {result.score:.3f} -> "
+                      f"{'VERIFIED' + who if result.verified else 'rejected'} ({result.message})")
             if transcriber is not None:
                 started = time.monotonic()
-                text = transcriber.transcribe(utterance.samples, utterance.sample_rate).text
+                text = transcriber.transcribe(utterance.samples, utterance.sample_rate,
+                                              hotwords=settings.speech_recognition.vocabulary).text
                 print(f"    transcript:   {text!r} ({time.monotonic() - started:.2f} s)")
     except KeyboardInterrupt:
         pass

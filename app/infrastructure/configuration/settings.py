@@ -48,6 +48,11 @@ class DatabaseSettings:
 class ActivationSettings:
     wake_phrase: str = "OPTIMUS PRIME"
     activation_phrase: str = "ROLL ON"
+    # How the two phrases are heard:
+    #   "auto"      = trained wake-word models if installed, otherwise speech recognition
+    #   "wake_word" = trained wake-word models only (Phase 2)
+    #   "speech"    = always the local speech model (faster-whisper)
+    phrase_detection: str = "auto"
     interface_ready_timeout_seconds: int = 30
     max_authentication_attempts: int = 3
 
@@ -97,10 +102,10 @@ class SpeakerVerificationSettings:
     model_dir: str = "models/speechbrain/spkrec-ecapa-voxceleb"
     profile_file: str = "voice_profile.bin"        # inside the data folder, DPAPI-encrypted
     threshold: float = 0.45                         # cosine similarity needed to verify (-1..1)
-    min_enrollment_consistency: float = 0.5         # each enrollment sample vs the profile
-    enrollment_samples: int = 5
-    sample_timeout_seconds: float = 10.0            # time to start speaking after "ROLL ON"
-    min_sample_seconds: float = 1.0                 # speech needed in the verification sentence
+    min_enrollment_consistency: float = 0.5         # each long enrollment sentence vs the others
+    min_short_enrollment_consistency: float = 0.35  # each short phrase / command vs the others
+    sample_timeout_seconds: float = 10.0            # time to speak when "ROLL ON" left no recording
+    min_sample_seconds: float = 0.4                 # speech needed in the verification recording
     verify_each_utterance: bool = True              # check every sentence while ACTIVE
 
 
@@ -115,6 +120,12 @@ class SpeechRecognitionSettings:
     cpu_threads: int = 0              # 0 = let CTranslate2 decide
     timeout_seconds: float = 20.0
     duplicate_window_seconds: float = 3.0
+    # Example phrases the speech model should expect, so app names are spelled right.
+    # Whole phrases work better than bare names (measured: "Open Crowe" with the bare
+    # name "Chrome", "Open Chrome." with the phrase "Open Chrome.").
+    vocabulary: str = ("Open Chrome. Open Edge. Open Brave. Open Firefox. Open Notepad. Open Spotify. "
+                       "Open YouTube. Open File Explorer. Open VS Code. Open WhatsApp. Open Claude. Open Settings. "
+                       "Close this window.")
 
 
 @dataclass(frozen=True)
@@ -179,12 +190,14 @@ _ENV_OVERRIDES: dict[str, tuple[str, str]] = {
     "OPTIMUS_DATA_DIR": ("app", "data_dir"),
     "OPTIMUS_SIMULATION_ENABLED": ("ui", "simulation_enabled"),
     "OPTIMUS_START_HIDDEN": ("ui", "start_hidden"),
+    "OPTIMUS_PHRASE_DETECTION": ("activation", "phrase_detection"),
     "OPTIMUS_AUDIO_DEVICE": ("audio", "device"),
     "OPTIMUS_WAKE_WORD_PROVIDER": ("wake_word", "provider"),
     "OPTIMUS_SPEAKER_VERIFICATION_MODE": ("speaker_verification", "mode"),
     "OPTIMUS_WHISPER_MODEL": ("speech_recognition", "model"),
 }
 
+PHRASE_DETECTION_MODES = ("auto", "wake_word", "speech")
 WHISPER_MODELS = ("tiny.en", "base.en", "small.en", "medium.en", "tiny", "base", "small", "medium")
 _COMPUTE_TYPES = ("int8", "int8_float32", "float32")
 
@@ -250,6 +263,8 @@ def _validate(settings: Settings) -> None:
         raise ConfigurationError("activation.max_authentication_attempts must be > 0")
     if not settings.activation.wake_phrase.strip() or not settings.activation.activation_phrase.strip():
         raise ConfigurationError("Activation phrases must not be empty")
+    if settings.activation.phrase_detection not in PHRASE_DETECTION_MODES:
+        raise ConfigurationError(f"activation.phrase_detection must be one of {list(PHRASE_DETECTION_MODES)}")
 
     audio = settings.audio
     if audio.sample_rate not in (8000, 16000, 22050, 32000, 44100, 48000):
@@ -280,10 +295,9 @@ def _validate(settings: Settings) -> None:
             'never activate the assistant. Use "speechbrain" (or "simulated" for development).')
     if speaker.mode not in ("speechbrain", "simulated"):
         raise ConfigurationError("speaker_verification.mode must be 'speechbrain' or 'simulated'")
-    if not 0.0 < speaker.threshold < 1.0 or not 0.0 < speaker.min_enrollment_consistency < 1.0:
+    if not all(0.0 < v < 1.0 for v in (speaker.threshold, speaker.min_enrollment_consistency,
+                                        speaker.min_short_enrollment_consistency)):
         raise ConfigurationError("speaker_verification thresholds must be between 0 and 1 (exclusive)")
-    if not 3 <= speaker.enrollment_samples <= 6:
-        raise ConfigurationError("speaker_verification.enrollment_samples must be 3..6")
     if speaker.sample_timeout_seconds <= 0 or speaker.min_sample_seconds <= 0:
         raise ConfigurationError("speaker_verification timings must be > 0")
 

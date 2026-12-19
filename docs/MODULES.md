@@ -71,9 +71,9 @@ as a developer tool (`OPTIMUS_SIMULATION_ENABLED=false` hides it).
 | `voice_activation.py` | Listening mode per state (wake phrase / verification / dictation / enrollment / off), worker thread, events, mic on/off | `StateChanged` + audio → `WakePhraseDetected`, `ActivationPhraseDetected`, `MicrophoneStatusChanged`, `ListeningModeChanged`, `SpeechActivityChanged`, `WakeWordScoreUpdated`, `VoiceEngineStatusChanged`; sentences → `UtteranceSink` |
 | `utterance_segmenter.py` (Phase 3) | Energy-based sentence detection with adaptive noise floor and quality measurements | 80 ms chunks → `Utterance` |
 | `speaker_verification/ecapa_embedder.py` (Phase 3) | The only file importing SpeechBrain/torch; loads ECAPA offline | int16 sentence → 192-number voiceprint |
-| `speaker_verification/profile_store.py` (Phase 3) | Encrypted voice profile file (atomic writes, tamper detection) | `SpeakerProfile` ⇄ `data/voice_profile.bin` |
-| `speaker_verification/verifier.py` (Phase 3) | Enrollment (leave-one-out consistency) and cosine verification; fails safe | sentences → `EnrollmentOutcome` / `VerificationResult` |
-| `speech_recognition/faster_whisper_transcriber.py` (Phase 3) | The only file importing faster-whisper; int8 CPU, offline, VAD | int16 sentence → `Transcript` |
+| `speaker_verification/profile_store.py` (Phase 3) | Encrypted file holding all named profiles (format 2; format 1 still read), atomic writes, tamper detection | `list[SpeakerProfile]` ⇄ `data/voice_profile.bin` |
+| `speaker_verification/verifier.py` (Phase 3) | Profile creation (leave-one-out consistency, separate bar for short recordings), best-match cosine verification over all profiles, deletion; fails safe | recordings → `EnrollmentOutcome` / `VerificationResult` (with name) |
+| `speech_recognition/faster_whisper_transcriber.py` (Phase 3) | The only file importing faster-whisper; int8 CPU, offline, VAD, optional hotwords / prompt | int16 recording → `Transcript` |
 | `speech_recognition/transcript_filter.py` (Phase 3) | Cleans text, rejects Whisper hallucinations ("Thank you.") | text → text / "" |
 
 Dependencies: numpy, sounddevice; optional extras `voice` (openwakeword) and `speech`
@@ -83,26 +83,35 @@ Dependencies: numpy, sounddevice; optional extras `voice` (openwakeword) and `sp
 ### `app/application/services/speaker_verification_service.py`: ✅ Phase 3
 On entering AUTHENTICATING:
 * no profile or no model → `SpeakerVerificationCompleted(verified=False, message=…)` at once;
-* otherwise it prompts for a sentence, waits (with a timeout), checks quality, verifies on
-  the `voice-inference` thread and publishes the result.
+* a fresh "ROLL ON" recording offered by the phrase spotter (at most 5 s old) → verified at once;
+* otherwise it asks for the phrase once more, waits (with a timeout), checks quality, verifies
+  on the `voice-inference` thread and publishes the result with the matched name.
 
 Late results are discarded. `check()` is also used for every ACTIVE sentence. There is no bypass.
 
 ### `app/application/services/speaker_enrollment_service.py`: ✅ Phase 3
 The user-started enrollment workflow:
-* prompts, per-sample quality feedback, building the profile in the background;
-* `SpeakerEnrollment*` and `SpeakerProfileStatusChanged` events.
+* the 12-prompt `ENROLLMENT_SCRIPT` (phrase, short commands, 2 sentences), per-sample quality
+  feedback (short and long rules), building the profile in the background;
+* names (unique, 1–30 characters) and roles: the first person is the owner;
+* permission rules: `can_add_person`, `can_reenroll`, `can_remove`, based on who was verified by
+  voice in the current ACTIVE period;
+* `SpeakerEnrollment*` and `SpeakerProfileStatusChanged` (with the profile count) events.
 
-The first enrollment is allowed when no profile exists. Re-enrollment and deletion require
-ACTIVE after a real speaker check.
+### `app/application/services/phrase_spotting_service.py`, `phrase_matcher.py`: ✅ Phase 3
+Used when no trained wake-word models exist. Transcribes STANDBY / INTERFACE_READY recordings
+(with the phrase as hotwords and prompt), finds "Optimus Prime" / "Roll on" with a tolerant
+matcher, offers the "ROLL ON" recording to verification, and publishes the phrase events.
+The transcripts are never published, shown or logged.
 
 ### `app/application/services/speech_recognition_service.py`: ✅ Phase 3
-ACTIVE sentences: quality check → speaker check (owner only) → transcriber → `SpeechRecognized`,
+ACTIVE instructions: quality check → transcriber (vocabulary hotwords) → no words? report noise
+→ speaker check (any enrolled person) → `SpeechRecognized` with the speaker's name,
 or `SpeechRecognitionFailed` with a reason. Handles duplicates, timeouts and errors. It logs
 only the transcript length, never the text, and **executes nothing**.
 
 ### `app/application/services/utterance_quality.py`, `utterance_router.py`: ✅ Phase 3
-Per-purpose quality rules (enrollment strictest), and delivery of each sentence to the service for its mode.
+Per-purpose quality rules (enrollment strictest), and delivery of each recording to the service for its mode (WAKE_PHRASE → phrase spotter).
 
 ### `app/core/background_worker.py`: ✅ Phase 3
 The single `voice-inference` thread: one job at a time, drops the oldest pending job when
@@ -115,12 +124,16 @@ overloaded, and survives failing jobs.
 `save_local_settings()` lets Voice Settings write to `config/settings.local.toml`. The
 committed defaults are never changed.
 
+### `app/ui/windows/profiles_dialog.py`: ✅ Phase 3
+The small **Voice profiles** window: how many people are enrolled, their names and roles, who is
+verified now; Enroll / Add person / Re-enroll / Remove (with confirmation), live prompts and
+feedback. Buttons are enabled only when the rules allow the action.
+
 ### `app/ui/windows/voice_settings_dialog.py`: ✅ Phase 3
-Enroll / re-enroll / delete the profile with live prompts and feedback; choose the Whisper
-model, language and speaker threshold.
+Choose the Whisper model, language and speaker threshold.
 
 ### `app/ui/tray.py`: ✅
-System-tray icon (colour = state) with menu: show window, microphone on/off, emergency stop, quit.
+System-tray icon (colour = state) with menu: show window, voice profiles, microphone on/off, emergency stop, quit.
 
 ### `app/ui`: ✅
 `MainWindow`, `AssistantVisualizer`, `StageTracker`, `StatusIndicator`, `QtEventBridge`.
@@ -130,7 +143,7 @@ enrollment service and the simulator.
 Phase 3 added:
 * Voice profile, Speaker check and Speech status rows;
 * the "Recognized speech" transcript list (memory only, display only);
-* the Voice Settings button.
+* the Voice profiles and Voice Settings buttons.
 
 ---
 

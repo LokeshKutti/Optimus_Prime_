@@ -11,6 +11,8 @@ Phase 3 wiring
 --------------
     microphone -> AudioCapture -> VoiceActivationController
         WAKE_PHRASE mode  -> WakeWordEngine -> wake / activation events
+                             (no trained models: UtteranceSegmenter -> PhraseSpottingService,
+                              which also hands the "ROLL ON" recording to verification)
         sentence modes    -> UtteranceSegmenter -> UtteranceRouter
                                -> SpeakerVerificationService  (AUTHENTICATING)
                                -> SpeakerEnrollmentService    (user-started)
@@ -30,6 +32,7 @@ from pathlib import Path
 
 from app.application.services.activation_service import ActivationPolicy, ActivationService
 from app.application.services.audit_service import AuditService
+from app.application.services.phrase_spotting_service import PhraseSpottingService
 from app.application.services.speaker_enrollment_service import EnrollmentPolicy, SpeakerEnrollmentService
 from app.application.services.speaker_verification_service import (
     SpeakerVerificationService,
@@ -82,6 +85,7 @@ class Container:
     speaker_verification: SpeakerVerificationService | None  # None in "simulated" mode
     speaker_enrollment: SpeakerEnrollmentService
     speech_recognition: SpeechRecognitionService
+    phrase_spotting: PhraseSpottingService | None
     simulator: SimulatedVoiceInput | None
     voice: VoiceActivationController | None
     voice_unavailable_reason: str = ""
@@ -171,10 +175,17 @@ def build_container(
     )
 
     worker = BackgroundWorker("voice-inference")
-    verification, enrollment, speech = _build_speech(
+    verification, enrollment, speech, transcriber = _build_speech(
         settings, event_bus, state_manager, worker, speaker_embedder, transcriber, data_protector)
-    router = UtteranceRouter(verification, enrollment, speech)
-    voice, reason = _build_voice(settings, event_bus, state_manager, audio_backend, wake_word_provider, router)
+    phrases: PhraseSpottingService | None = None
+    if settings.activation.phrase_detection != "wake_word" and transcriber is not None:
+        phrases = PhraseSpottingService(
+            event_bus, state_manager, transcriber, worker,
+            wake_phrase=settings.activation.wake_phrase, activation_phrase=settings.activation.activation_phrase,
+            verification=verification, is_ready=lambda: speech.ready)
+    router = UtteranceRouter(verification, enrollment, speech, phrases)
+    voice, reason = _build_voice(settings, event_bus, state_manager, audio_backend, wake_word_provider, router,
+                                 speech_phrases=phrases is not None)
 
     return Container(
         settings=settings,
@@ -188,6 +199,7 @@ def build_container(
         speaker_verification=verification,
         speaker_enrollment=enrollment,
         speech_recognition=speech,
+        phrase_spotting=phrases,
         simulator=SimulatedVoiceInput(event_bus) if settings.ui.simulation_enabled else None,
         voice=voice,
         voice_unavailable_reason=reason,
@@ -202,7 +214,8 @@ def _build_speech(
     embedder: Embedder | None,
     transcriber: SpeechTranscriber | None,
     protector: DataProtector | None,
-) -> tuple[SpeakerVerificationService | None, SpeakerEnrollmentService, SpeechRecognitionService]:
+) -> tuple[SpeakerVerificationService | None, SpeakerEnrollmentService, SpeechRecognitionService,
+           SpeechTranscriber | None]:
     speaker = settings.speaker_verification
     verification: SpeakerVerificationService | None = None
     verifier: SpeakerVerifierModel | None = None
@@ -222,7 +235,8 @@ def _build_speech(
 
             verifier = EmbeddingSpeakerVerifier(
                 embedder, SpeakerProfileStore(settings.voice_profile_file, protector),
-                threshold=speaker.threshold, min_enrollment_consistency=speaker.min_enrollment_consistency)
+                threshold=speaker.threshold, min_enrollment_consistency=speaker.min_enrollment_consistency,
+                min_short_consistency=speaker.min_short_enrollment_consistency)
             speaker_reason = ""
         except OptimusError as exc:
             logger.warning("Speaker verification unavailable: %s", exc)
@@ -237,7 +251,7 @@ def _build_speech(
         )
 
     enrollment = SpeakerEnrollmentService(
-        event_bus, state_manager, verifier, worker, EnrollmentPolicy(samples=speaker.enrollment_samples),
+        event_bus, state_manager, verifier, worker, EnrollmentPolicy(),
         is_ready=(lambda: verification.ready) if verification is not None else (lambda: False),
         unavailable_reason=(lambda: verification.unavailable_reason) if verification is not None
         else (lambda: speaker_reason),
@@ -266,11 +280,11 @@ def _build_speech(
     speech = SpeechRecognitionService(
         event_bus, state_manager, transcriber, worker,
         SpeechPolicy(verify_each_utterance=verify_each, timeout_seconds=stt.timeout_seconds,
-                     duplicate_window_seconds=stt.duplicate_window_seconds),
+                     duplicate_window_seconds=stt.duplicate_window_seconds, vocabulary=stt.vocabulary),
         speaker_check=verification.check if verify_each and verification is not None else None,
         unavailable_reason=stt_reason,
     )
-    return verification, enrollment, speech
+    return verification, enrollment, speech, transcriber
 
 
 def _build_voice(
@@ -280,12 +294,14 @@ def _build_voice(
     audio_backend: AudioBackend | None,
     provider: WakeWordProvider | None,
     sink: UtteranceSink | None,
+    *,
+    speech_phrases: bool = False,
 ) -> tuple[VoiceActivationController | None, str]:
     """Wire the microphone pipeline, or explain why it is unavailable.
 
-    Without wake-word models the microphone is still used for verification,
-    enrollment and speech-to-text (wake phrases then come from the SIMULATION
-    panel). Without an audio backend there is no voice at all.
+    Without wake-word models the phrases are heard by speech recognition (if
+    enabled); otherwise they come from the SIMULATION panel. The microphone is
+    still used for verification, enrollment and speech-to-text. Without an audio backend there is no voice at all.
     Inconsistent configuration IS fatal (ConfigurationError propagates).
     """
     audio = settings.audio
@@ -309,7 +325,9 @@ def _build_voice(
     wake = settings.wake_word
     engine: WakeWordEngine | None = None
     wake_reason = ""
-    if wake.provider == "none" and provider is None:
+    if settings.activation.phrase_detection == "speech":
+        wake_reason = 'phrases are heard by speech recognition (activation.phrase_detection = "speech")'
+    elif wake.provider == "none" and provider is None:
         wake_reason = 'Wake-word detection disabled in configuration (wake_word.provider = "none")'
     else:
         try:
@@ -356,5 +374,6 @@ def _build_voice(
     )
     controller = VoiceActivationController(
         event_bus, state_manager, capture, engine, phrase_labels=labels,
-        segmenter_config=segmenter, on_utterance=sink, wake_unavailable_reason=wake_reason)
+        segmenter_config=segmenter, on_utterance=sink, wake_unavailable_reason=wake_reason,
+        speech_phrase_detection=speech_phrases)
     return controller, ""

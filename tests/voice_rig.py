@@ -16,9 +16,10 @@ from app.bootstrap import Container, build_container
 from app.domain.events.base import Event
 from app.domain.events.voice_events import ListeningModeChanged
 from app.domain.models.app_state import AppState
-from app.domain.models.voice import ListeningMode, mode_for_state
+from app.domain.models.voice import ListeningMode, SpeakerRole, mode_for_state
 from app.voice.speaker_verification.profile_store import SpeakerProfile, SpeakerProfileStore
 from tests.voice_fakes import (
+    MEMBER_VOICE,
     OWNER_VOICE,
     FakeAudioBackend,
     FakeEmbedder,
@@ -79,9 +80,14 @@ class Rig:
         assert wait_until(lambda: self.backend.open_streams == 1), "microphone not open"
         self.backend.feed(*[chunk(marker) for _ in range(frames)])
 
-    def speak(self, voice: int = OWNER_VOICE, seconds: float = 2.0) -> None:
-        """A sentence (cut by the segmenter, checked by the fake embedder)."""
+    def speak(self, voice: int = OWNER_VOICE, seconds: float = 2.0, text: str | None = None) -> None:
+        """A recording (cut by the segmenter, checked by the fake embedder).
+
+        ``text`` is what the fake speech model will "hear" in it.
+        """
         assert wait_until(lambda: self.backend.open_streams == 1), "microphone not open"
+        if text is not None:
+            self.transcriber.text = text
         self.backend.feed(*sentence(voice, seconds))
         assert wait_until(lambda: self.backend.current.items.empty()), "audio not consumed"
 
@@ -93,7 +99,7 @@ class Rig:
         """
         assert wait_until(lambda: self.state is state, timeout), f"still {self.state}"
         mode = mode_for_state(state)
-        if mode in (ListeningMode.VERIFICATION, ListeningMode.DICTATION):
+        if mode in (ListeningMode.VERIFICATION, ListeningMode.DICTATION, ListeningMode.WAKE_PHRASE):
             assert wait_until(lambda: bool(self.log.of(ListeningModeChanged))
                               and self.log.of(ListeningModeChanged)[-1].mode is mode, timeout), \
                 f"microphone not in {mode.value} mode"
@@ -104,26 +110,40 @@ class Rig:
                           and (verification is None or verification.ready)), "models not loaded"
 
 
-def enroll_owner_profile(project_root: Path) -> None:
-    """Write an encrypted owner profile as if enrollment had already happened."""
+OWNER_ID, MEMBER_ID = "owner-test", "member-test"
+
+
+def _profile(profile_id: str, name: str, role: SpeakerRole, voice: int) -> SpeakerProfile:
+    return SpeakerProfile(profile_id=profile_id, name=name, role=role,
+                          embedding=tuple(float(v) for v in voice_vector(voice)),
+                          model_id=FakeEmbedder.model_id, created_at="2026-12-19T10:00:00",
+                          sample_count=12, min_sample_score=0.99)
+
+
+def enroll_owner_profile(project_root: Path, *, with_member: bool = False) -> None:
+    """Write encrypted profiles as if enrollment had already happened."""
     store = SpeakerProfileStore(project_root / "data" / "voice_profile.bin", MemoryProtector())
-    store.save(SpeakerProfile(embedding=tuple(float(v) for v in voice_vector(OWNER_VOICE)),
-                              model_id=FakeEmbedder.model_id, created_at="2026-12-19T10:00:00",
-                              sample_count=5, min_sample_score=0.99))
+    profiles = [_profile(OWNER_ID, "Alex", SpeakerRole.OWNER, OWNER_VOICE)]
+    if with_member:
+        profiles.append(_profile(MEMBER_ID, "Sam", SpeakerRole.MEMBER, MEMBER_VOICE))
+    store.save(profiles)
 
 
 def make_rig(project_root: Path, *, enrolled: bool = True, sample_timeout: float = 5.0,
-             extra_settings: str = "") -> Iterator[Rig]:
+             extra_settings: str = "", with_member: bool = False, wake_engine: bool = True) -> Iterator[Rig]:
+    """``wake_engine=False``: no wake-word models, so the phrases are heard by the (fake) speech model."""
     (project_root / "config").mkdir(parents=True, exist_ok=True)
     (project_root / "config" / "settings.toml").write_text(
         TEST_SETTINGS.format(sample_timeout=sample_timeout) + extra_settings, encoding="utf-8")
     if enrolled:
-        enroll_owner_profile(project_root)
+        enroll_owner_profile(project_root, with_member=with_member)
     backend, provider = FakeAudioBackend(), FakeWakeWordProvider()
     embedder, transcriber = FakeEmbedder(), FakeTranscriber()
+    environ = {} if wake_engine else {"OPTIMUS_PHRASE_DETECTION": "speech"}
     container = build_container(
-        project_root, environ={}, configure_logs=False, audio_backend=backend,
-        wake_word_provider=provider, speaker_embedder=embedder, transcriber=transcriber,
+        project_root, environ=environ, configure_logs=False, audio_backend=backend,
+        wake_word_provider=provider if wake_engine else None, speaker_embedder=embedder,
+        transcriber=transcriber,
         data_protector=MemoryProtector())
     log = EventLog(container)
     container.start()

@@ -94,7 +94,10 @@ pytest -s                       # show print() output
 * `tests/voice_rig.py::make_rig(tmp_path)` builds the **real** container with `build_container`,
   injecting `FakeAudioBackend`, `FakeWakeWordProvider`, `FakeEmbedder`, `FakeTranscriber`
   and `MemoryProtector`. Use `rig.say(WAKE_MARKER)` for wake phrases and
-  `rig.speak(OWNER_VOICE)` / `rig.speak(STRANGER_VOICE)` for sentences.
+  `rig.speak(OWNER_VOICE)` / `rig.speak(STRANGER_VOICE)` for recordings;
+  `rig.speak(voice, seconds, text="Optimus Prime, roll on")` makes the fake transcriber "hear" text.
+* `make_rig(..., wake_engine=False)` tests phrases heard by speech recognition;
+  `with_member=True` adds a second enrolled person (`MEMBER_VOICE`, "Sam").
 * The fake embedder recognises the "speaker" from the chunk amplitude; `enrolled=False` gives
   a fresh install without a profile.
 * The fake microphone delivers scripted audio instantly, so `rig.speak` waits until the

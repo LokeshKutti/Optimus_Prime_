@@ -116,7 +116,7 @@ def test_voice_pipeline_reveals_window_verifies_and_shows_transcripts(tmp_path: 
         assert not window.isVisible()                         # started quietly
         assert wait_until(lambda: backend.open_streams == 1)  # listening in STANDBY
         assert wait_until(lambda: "enrolled" in window.profile_indicator.text)
-        assert "Waiting for OPTIMUS PRIME" in window.hint_label.text()
+        assert "Say \u201cOPTIMUS PRIME, ROLL ON" in window.hint_label.text()
 
         rig.say(WAKE_MARKER)
         assert wait_until(lambda: window.isVisible())         # interface appears
@@ -126,15 +126,16 @@ def test_voice_pipeline_reveals_window_verifies_and_shows_transcripts(tmp_path: 
         rig.say(ACTIVATION_MARKER)
         assert wait_until(lambda: "AUTHENTICATING" in window.state_indicator.text)
         assert wait_until(lambda: "VERIFYING SPEAKER" in window.speaker_indicator.text)
-        assert wait_until(lambda: "Say a short sentence" in window.hint_label.text())
+        # The wake-word engine gives no recording, so the phrase is asked for once more.
+        assert wait_until(lambda: "roll on\u201d once more" in window.hint_label.text())
         rig.speak()
         assert wait_until(lambda: "ACTIVE" in window.state_indicator.text)
-        assert "IDENTITY VERIFIED" in window.speaker_indicator.text
+        assert "IDENTITY VERIFIED: Alex" in window.speaker_indicator.text
         assert wait_until(lambda: "LISTENING" in window.listening_indicator.text)
 
         rig.speak()                                            # an instruction
         assert wait_until(lambda: window.transcript_list.count() == 1)
-        assert "Recognized: Open Google Chrome." in window.transcript_list.item(0).text()
+        assert "Recognized (Alex): Open Google Chrome." in window.transcript_list.item(0).text()
         assert "TRANSCRIPTION COMPLETE" in window.speech_status_label.text()
 
         details = [e.details for e in container.audit_repository.recent(100)]
@@ -146,3 +147,52 @@ def test_voice_pipeline_reveals_window_verifies_and_shows_transcripts(tmp_path: 
         rigs.close()                                           # container.shutdown()
         window.close()
     assert backend.open_streams == 0
+
+
+def test_profiles_window_shows_people_and_only_allows_what_the_rules_allow(tmp_path: Path) -> None:
+    """The small Voice profiles window: count, names, who is verified, permitted buttons."""
+    from PySide6.QtWidgets import QApplication
+
+    from app.ui.qt_event_bridge import QtEventBridge
+    from app.ui.windows.profiles_dialog import ProfilesDialog
+    from tests.voice_fakes import MEMBER_VOICE
+    from tests.voice_fakes import wait_until as _wait
+    from tests.voice_rig import make_rig
+
+    qt_app = QApplication.instance() or QApplication([])
+
+    def wait_until(predicate) -> bool:  # keep Qt processing queued signals while waiting
+        return _wait(lambda: (qt_app.processEvents(), predicate())[1], timeout=5.0)
+
+    rigs = make_rig(tmp_path, wake_engine=False, with_member=True)
+    rig = next(rigs)
+    bridge = QtEventBridge(rig.container.event_bus)
+    dialog = ProfilesDialog(enrollment=rig.container.speaker_enrollment, bridge=bridge,
+                            activation_hint="Optimus Prime, roll on")
+    try:
+        assert dialog.count_label.text() == "2 people enrolled"
+        rows = [dialog.profile_list.item(i).text() for i in range(dialog.profile_list.count())]
+        assert "Alex" in rows[0] and "owner" in rows[0] and "Sam" in rows[1] and "member" in rows[1]
+        assert "says \u201cOptimus Prime, roll on\u201d first" in dialog.verified_label.text()
+        assert not dialog.add_button.isEnabled()              # nobody verified: nothing may change
+        dialog.profile_list.setCurrentRow(1)
+        assert not dialog.remove_button.isEnabled()
+
+        rig.speak(MEMBER_VOICE, seconds=1.2, text="Optimus Prime, roll on.")   # Sam (member) activates
+        assert wait_until(lambda: "Verified now: <b>Sam</b>" in dialog.verified_label.text())
+        dialog.profile_list.setCurrentRow(1)
+        assert dialog.reenroll_button.isEnabled()             # own profile
+        assert not dialog.add_button.isEnabled() and not dialog.remove_button.isEnabled()
+
+        rig.container.activation_service.sleep()
+        rig.speak(text="Optimus Prime, roll on.")             # Alex (owner) activates
+        assert wait_until(lambda: "Verified now: <b>Alex</b>" in dialog.verified_label.text())
+        dialog.profile_list.setCurrentRow(1)
+        assert dialog.add_button.isEnabled() and dialog.remove_button.isEnabled()
+        dialog.profile_list.setCurrentRow(0)
+        assert not dialog.remove_button.isEnabled()           # the owner is removed last
+        assert dialog.add_button.text() == "Add person\u2026"
+    finally:
+        dialog.close()
+        bridge.close()
+        rigs.close()
