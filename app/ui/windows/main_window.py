@@ -5,13 +5,13 @@ Layout
     +--------------------------------------------------------------+
     | OPTIMUS PRIME                [STANDBY -> INTERFACE -> ACTIVE] |
     +---------------+------------------------------+---------------+
-    | Status        |                              | Settings      |
-    |  state, mic,  |     assistant visualizer     | (read-only)   |
-    |  wake engine, |   announcement + hint text   | Simulation    |
-    |  last phrase, |                              | (dev only)    |
-    |  level meter  |                              |               |
+    | Status        |     assistant visualizer     | Settings      |
+    |  state, mic,  |   announcement + hint text   | (read-only)   |
+    |  wake engine, |------------------------------| Simulation    |
+    |  voice prof., |  Recognized speech           | (dev only)    |
+    |  speech, ...  |  (display only, never run)   |               |
     +---------------+------------------------------+---------------+
-    | Event log                  [Mic] [Sleep] [Resume] [Quit] [E-STOP]
+    | Event log       [Voice Settings] [Mic] [Sleep] [Resume] [Quit] [E-STOP]
     +--------------------------------------------------------------+
 
 The window only *displays* state and *forwards* user clicks to application
@@ -41,6 +41,7 @@ from PySide6.QtWidgets import (
 )
 
 from app.application.services.activation_service import ActivationService
+from app.application.services.speaker_enrollment_service import SpeakerEnrollmentService
 from app.core.errors import OptimusError
 from app.core.interfaces.voice_control import MicrophoneControl
 from app.core.state_manager import StateManager
@@ -53,30 +54,45 @@ from app.domain.events.system_events import (
     WakePhraseDetected,
 )
 from app.domain.events.voice_events import (
-    ListeningPhrasesChanged,
+    ListeningModeChanged,
     MicrophoneStatusChanged,
+    SpeakerEnrollmentCompleted,
+    SpeakerEnrollmentStarted,
+    SpeakerProfileStatusChanged,
+    SpeakerVerificationStarted,
+    SpeechActivityChanged,
+    SpeechEngineStatusChanged,
+    SpeechRecognitionFailed,
+    SpeechRecognitionStarted,
+    SpeechRecognized,
     VoiceEngineStatusChanged,
+    VoicePrompt,
     WakeWordScoreUpdated,
 )
 from app.domain.models.app_state import AppState
-from app.domain.models.voice import MicrophoneStatus, PhraseId
-from app.infrastructure.configuration.settings import Settings
+from app.domain.models.voice import ListeningMode, MicrophoneStatus, PhraseId
+from app.infrastructure.configuration.settings import WHISPER_MODELS, Settings
 from app.integrations.simulated_voice import SimulatedVoiceInput
 from app.ui.components import AssistantVisualizer, LevelMeter, StageTracker, StatusIndicator
 from app.ui.qt_event_bridge import QtEventBridge
 from app.ui.theme import INDICATOR_OFF, INDICATOR_ON, STATE_COLORS
+from app.ui.windows.voice_settings_dialog import SaveSettings, VoiceSettingsDialog
 
 logger = logging.getLogger(__name__)
 
 _MAX_LOG_ROWS = 200
+_MAX_TRANSCRIPTS = 50
+_WARN = STATE_COLORS[AppState.INTERFACE_READY]
+_BAD = STATE_COLORS[AppState.SUSPENDED]
+_GOOD = STATE_COLORS[AppState.ACTIVE]
 _ANNOUNCEMENT_MS = 3000
 
 _HINTS: dict[AppState, str] = {
     AppState.INITIALIZING: "Starting up…",
     AppState.STANDBY: "Waiting for {wake}…",
     AppState.INTERFACE_READY: "Awaiting activation phrase… (say “{activation}”)",
-    AppState.AUTHENTICATING: "Verifying speaker…",
-    AppState.ACTIVE: "Assistant ready.",
+    AppState.AUTHENTICATING: "Verifying speaker… say a short sentence in your normal voice.",
+    AppState.ACTIVE: "Assistant ready. Speak an instruction: it is shown below, never executed (Phase 3).",
     AppState.EXECUTING: "Executing a command…",
     AppState.SUSPENDED: "EMERGENCY STOP: everything is paused. Press Resume to return to standby.",
     AppState.ERROR: "An error occurred. Check the status panel, then press Resume.",
@@ -93,7 +109,14 @@ _MIC_COLORS: dict[MicrophoneStatus, str] = {
 }
 
 # Events shown as rows in the event log (score updates arrive several times a second).
-_QUIET_EVENTS = (WakeWordScoreUpdated,)
+_QUIET_EVENTS = (WakeWordScoreUpdated, SpeechActivityChanged)
+
+_MODE_TEXT: dict[ListeningMode, str] = {
+    ListeningMode.OFF: "nothing (mic closed)",
+    ListeningMode.VERIFICATION: "LISTENING... (verification sentence)",
+    ListeningMode.DICTATION: "LISTENING... (instructions)",
+    ListeningMode.ENROLLMENT: "LISTENING... (enrollment sentences)",
+}
 
 
 class MainWindow(QMainWindow):
@@ -105,9 +128,18 @@ class MainWindow(QMainWindow):
         bridge: QtEventBridge,
         simulator: SimulatedVoiceInput | None,
         microphone: MicrophoneControl | None = None,
+        enrollment: SpeakerEnrollmentService | None = None,
+        save_settings: SaveSettings | None = None,
     ) -> None:
         super().__init__()
         self._settings = settings
+        self._bridge = bridge
+        self._enrollment = enrollment
+        self._save_settings = save_settings
+        self._voice_dialog: VoiceSettingsDialog | None = None
+        self._listening_mode = ListeningMode.OFF
+        self._listening_phrases: tuple[PhraseId, ...] = ()
+        self._simulated_verification = settings.speaker_verification.mode == "simulated"
         self._state_manager = state_manager  # read-only use: current state for button enabling
         self._activation = activation
         self._simulator = simulator
@@ -162,7 +194,8 @@ class MainWindow(QMainWindow):
         titles = QVBoxLayout()
         title = QLabel(self._settings.app.name)
         title.setObjectName("title")
-        subtitle = QLabel("Personal voice & gesture desktop assistant · Phase 2: voice activation")
+        subtitle = QLabel("Personal voice & gesture desktop assistant · "
+                          "Phase 3: speaker verification & speech-to-text")
         subtitle.setObjectName("subtitle")
         titles.addWidget(title)
         titles.addWidget(subtitle)
@@ -187,6 +220,7 @@ class MainWindow(QMainWindow):
         centre.addWidget(self.visualizer, stretch=1)
         centre.addWidget(self.announcement_label)
         centre.addWidget(self.hint_label)
+        centre.addWidget(self._build_transcript_panel())
         body.addLayout(centre, stretch=1)
         side_panel = QWidget()
         side_panel.setFixedWidth(330)  # long values (e.g. paths) wrap instead of widening the window
@@ -205,6 +239,10 @@ class MainWindow(QMainWindow):
         self.event_log.setMaximumHeight(130)
         footer.addWidget(self.event_log, stretch=1)
         controls = QVBoxLayout()
+        self.voice_settings_button = QPushButton("Voice Settings")
+        self.voice_settings_button.setToolTip("Enroll your voice; choose the speech model and language")
+        self.voice_settings_button.clicked.connect(self.open_voice_settings)
+        self.voice_settings_button.setEnabled(self._enrollment is not None)
         self.mic_button = QPushButton()
         self.mic_button.clicked.connect(self._toggle_microphone)
         self.sleep_button = QPushButton("Sleep")
@@ -219,7 +257,8 @@ class MainWindow(QMainWindow):
         self.emergency_button.setToolTip("Immediately pause all automation and input (Ctrl+Shift+X)")
         self.emergency_button.clicked.connect(self._on_emergency_stop)
         row = QHBoxLayout()
-        for button in (self.mic_button, self.sleep_button, self.resume_button, self.quit_button):
+        for button in (self.voice_settings_button, self.mic_button, self.sleep_button,
+                       self.resume_button, self.quit_button):
             row.addWidget(button)
         controls.addLayout(row)
         controls.addWidget(self.emergency_button)
@@ -235,14 +274,18 @@ class MainWindow(QMainWindow):
         self.state_indicator = StatusIndicator("State")
         self.mic_indicator = StatusIndicator("Microphone")
         self.engine_indicator = StatusIndicator("Wake engine")
-        self.listening_indicator = StatusIndicator("Listening for")
+        self.listening_indicator = StatusIndicator("Listening")
+        self.profile_indicator = StatusIndicator("Voice profile")
         self.speaker_indicator = StatusIndicator("Speaker check")
+        self.speech_indicator = StatusIndicator("Speech")
         self.last_phrase_indicator = StatusIndicator("Last phrase")
         self.camera_indicator = StatusIndicator("Camera")
         self.mic_indicator.set_status("off", INDICATOR_OFF)
         self.engine_indicator.set_status("starting…", INDICATOR_OFF)
         self.listening_indicator.set_status("nothing", INDICATOR_OFF)
+        self.profile_indicator.set_status("checking...", INDICATOR_OFF)
         self.speaker_indicator.set_status("not checked", INDICATOR_OFF)
+        self.speech_indicator.set_status("starting...", INDICATOR_OFF)
         self.last_phrase_indicator.set_status("none yet", INDICATOR_OFF)
         self.camera_indicator.set_status("disconnected (phone camera: Phase 4)", INDICATOR_OFF)
         self.level_meter = LevelMeter()
@@ -250,7 +293,8 @@ class MainWindow(QMainWindow):
         self.error_label.setObjectName("errorText")
         self.error_label.setWordWrap(True)
         for widget in (self.state_indicator, self.mic_indicator, self.engine_indicator,
-                       self.listening_indicator, self.speaker_indicator, self.last_phrase_indicator,
+                       self.listening_indicator, self.profile_indicator, self.speaker_indicator,
+                       self.speech_indicator, self.last_phrase_indicator,
                        self.camera_indicator, self.level_meter, self.error_label):
             layout.addWidget(widget)
         layout.addStretch(1)
@@ -267,11 +311,15 @@ class MainWindow(QMainWindow):
         form.addRow("Cooldown:", QLabel(f"{wake.cooldown_seconds:.1f} s"))
         form.addRow("Ready timeout:", QLabel(f"{activation.interface_ready_timeout_seconds} s"))
         form.addRow("Microphone:", QLabel(self._settings.audio.device or "Windows default"))
-        form.addRow("Speaker check:", QLabel(self._settings.speaker_verification.mode))
+        speaker = self._settings.speaker_verification
+        form.addRow("Speaker check:", QLabel(f"{speaker.mode} (threshold {speaker.threshold:.2f})"))
+        speech = self._settings.speech_recognition
+        form.addRow("Speech model:", QLabel(f"{speech.model} · {speech.language or 'auto'} · {speech.compute_type}"
+                                            if speech.enabled else "disabled"))
         data = QLabel(str(self._settings.data_dir))
         data.setWordWrap(True)
         form.addRow("Data folder:", data)
-        note = QLabel("Edit config/settings.toml to change these.")
+        note = QLabel("Edit config/settings.toml (or use Voice Settings) to change these.")
         note.setObjectName("subtitle")
         form.addRow(note)
         return box
@@ -289,13 +337,36 @@ class MainWindow(QMainWindow):
         self.sim_wake_button.clicked.connect(lambda: self._run(sim.wake_phrase))
         self.sim_activation_button = QPushButton(f"Simulate “{self._settings.activation.activation_phrase}!”")
         self.sim_activation_button.clicked.connect(lambda: self._run(sim.activation_phrase))
-        self.sim_verify_button = QPushButton("Simulate speaker ACCEPTED")
-        self.sim_verify_button.clicked.connect(lambda: self._run(lambda: sim.speaker_verification(True)))
-        self.sim_reject_button = QPushButton("Simulate speaker REJECTED")
-        self.sim_reject_button.clicked.connect(lambda: self._run(lambda: sim.speaker_verification(False)))
-        for button in (self.sim_wake_button, self.sim_activation_button,
-                       self.sim_verify_button, self.sim_reject_button):
+        for button in (self.sim_wake_button, self.sim_activation_button):
             layout.addWidget(button)
+        # Speaker accept/reject buttons ONLY in the developer "simulated" mode: with real
+        # verification no button may authenticate anyone (the ActivationService ignores them too).
+        self.sim_verify_button: QPushButton | None = None
+        self.sim_reject_button: QPushButton | None = None
+        if self._simulated_verification:
+            self.sim_verify_button = QPushButton("Simulate speaker ACCEPTED")
+            self.sim_verify_button.clicked.connect(lambda: self._run(lambda: sim.speaker_verification(True)))
+            self.sim_reject_button = QPushButton("Simulate speaker REJECTED")
+            self.sim_reject_button.clicked.connect(lambda: self._run(lambda: sim.speaker_verification(False)))
+            layout.addWidget(self.sim_verify_button)
+            layout.addWidget(self.sim_reject_button)
+        else:
+            note = QLabel("Speaker verification is REAL: after the activation phrase, speak a sentence.")
+            note.setObjectName("subtitle")
+            note.setWordWrap(True)
+            layout.addWidget(note)
+        return box
+
+    def _build_transcript_panel(self) -> QGroupBox:
+        box = QGroupBox("Recognized speech · display only, nothing is executed")
+        layout = QVBoxLayout(box)
+        self.speech_status_label = QLabel("")
+        self.speech_status_label.setObjectName("hint")
+        self.transcript_list = QListWidget()
+        self.transcript_list.setObjectName("transcripts")
+        self.transcript_list.setMaximumHeight(110)
+        layout.addWidget(self.speech_status_label)
+        layout.addWidget(self.transcript_list)
         return box
 
     # -------------------------------------------------------------- behaviour
@@ -307,6 +378,22 @@ class MainWindow(QMainWindow):
         except OptimusError as exc:
             logger.warning("Action rejected: %s", exc)
             self.statusBar().showMessage(f"Not allowed: {exc}", 6000)
+
+    def open_voice_settings(self) -> None:
+        if self._enrollment is None:
+            return
+        if self._voice_dialog is None:
+            speech = self._settings.speech_recognition
+            self._voice_dialog = VoiceSettingsDialog(
+                enrollment=self._enrollment, bridge=self._bridge, whisper_models=WHISPER_MODELS,
+                current_model=speech.model, current_language=speech.language,
+                current_threshold=self._settings.speaker_verification.threshold,
+                save_settings=self._save_settings, parent=self)
+            self._enrollment.publish_profile_status()  # fill the new dialog's status line
+        self._voice_dialog.refresh()
+        self._voice_dialog.show()
+        self._voice_dialog.raise_()
+        self._voice_dialog.activateWindow()
 
     def _on_emergency_stop(self) -> None:
         self._run(lambda: self._activation.request_emergency_stop(source="ui"))
@@ -337,6 +424,12 @@ class MainWindow(QMainWindow):
         if isinstance(event, WakeWordScoreUpdated):
             self.level_meter.set_level(self._labels[event.phrase_id], event.score, event.threshold)
             return  # not logged: arrives several times per second
+        if isinstance(event, SpeechActivityChanged):
+            if event.speaking:
+                self.listening_indicator.set_status("HEARING SPEECH...", INDICATOR_ON)
+            else:
+                self._show_listening_mode()
+            return
 
         if isinstance(event, StateChanged):
             self._apply_state(event.current)
@@ -352,16 +445,41 @@ class MainWindow(QMainWindow):
         elif isinstance(event, ActivationPhraseDetected):
             self._announce("Roll on. Systems active.")
             self._set_last_phrase(PhraseId.ACTIVATION, event.confidence, event.source)
+        elif isinstance(event, SpeakerVerificationStarted):
+            self.speaker_indicator.set_status(event.message or "VERIFYING SPEAKER...", _WARN)
         elif isinstance(event, SpeakerVerificationCompleted):
-            if event.bypassed:
-                self.speaker_indicator.set_status("BYPASSED (not implemented until Phase 3)",
-                                                  STATE_COLORS[AppState.INTERFACE_READY])
+            simulated = " [SIMULATED]" if event.source == "simulation" else ""
+            if event.verified:
+                self.speaker_indicator.set_status(f"IDENTITY VERIFIED (score {event.score:.2f}){simulated}", _GOOD)
+                self._announce("Identity verified.")
             else:
-                text = f"{'accepted' if event.verified else 'REJECTED'} (score {event.score:.2f})"
-                if event.source == "simulation":
-                    text += " [simulated]"
-                color = STATE_COLORS[AppState.ACTIVE] if event.verified else STATE_COLORS[AppState.SUSPENDED]
-                self.speaker_indicator.set_status(text, color)
+                why = f": {event.message}" if event.message else ""
+                self.speaker_indicator.set_status(
+                    f"IDENTITY VERIFICATION FAILED (score {event.score:.2f}){why}{simulated}", _BAD)
+                self._announce("Identity verification failed.")
+        elif isinstance(event, VoicePrompt):
+            self.hint_label.setText(event.message)
+        elif isinstance(event, SpeakerProfileStatusChanged):
+            if event.enrolled:
+                self.profile_indicator.set_status(event.message, _GOOD)
+            else:
+                self.profile_indicator.set_status(event.message, _BAD)
+        elif isinstance(event, SpeakerEnrollmentStarted):
+            self.profile_indicator.set_status("ENROLLING VOICE...", _WARN)
+        elif isinstance(event, SpeakerEnrollmentCompleted) and not event.success:
+            self._enrollment_finished_hint(event.message)
+        elif isinstance(event, SpeechEngineStatusChanged):
+            self._apply_speech_engine_status(event)
+        elif isinstance(event, SpeechRecognitionStarted):
+            self.speech_status_label.setText(f"PROCESSING SPEECH... ({event.audio_seconds:.1f} s of audio)")
+        elif isinstance(event, SpeechRecognized):
+            checked = (f"speaker {event.speaker_score:.2f}" if event.speaker_score is not None
+                       else "speaker NOT checked [SIMULATED mode]")
+            self.speech_status_label.setText(
+                f"TRANSCRIPTION COMPLETE in {event.processing_seconds:.1f} s ({checked})")
+            self._add_transcript(f"Recognized: {event.text}")
+        elif isinstance(event, SpeechRecognitionFailed):
+            self.speech_status_label.setText(event.reason)
         elif isinstance(event, MicrophoneStatusChanged):
             device = f" · {event.device_name}" if event.device_name else ""
             self.mic_indicator.set_status(f"{event.status.value.lower()}{device}", _MIC_COLORS[event.status])
@@ -374,22 +492,58 @@ class MainWindow(QMainWindow):
                 self.level_meter.clear("(microphone off)")
         elif isinstance(event, VoiceEngineStatusChanged):
             self._apply_engine_status(event)
-        elif isinstance(event, ListeningPhrasesChanged):
-            names = ", ".join(self._labels[p] for p in event.phrases)
-            self.listening_indicator.set_status(names or "nothing (mic closed)",
-                                                INDICATOR_ON if event.phrases else INDICATOR_OFF)
+        elif isinstance(event, ListeningModeChanged):
+            self._listening_mode = event.mode
+            self._listening_phrases = event.phrases
+            self._show_listening_mode()
             if not event.phrases:
-                self.level_meter.clear()
+                self.level_meter.clear("(not scoring wake phrases)" if event.mode is not ListeningMode.OFF
+                                       else "")
         elif isinstance(event, ErrorOccurred):
             self.error_label.setText(f"⚠ {event.message} {event.details}".strip())
         self._refresh_mic_button()
+
+    def _show_listening_mode(self) -> None:
+        mode = self._listening_mode
+        if mode is ListeningMode.WAKE_PHRASE:
+            names = ", ".join(self._labels[p] for p in self._listening_phrases)
+            self.listening_indicator.set_status(f"wake phrase: {names}", INDICATOR_ON)
+        else:
+            self.listening_indicator.set_status(
+                _MODE_TEXT[mode], INDICATOR_OFF if mode is ListeningMode.OFF else INDICATOR_ON)
+
+    def _apply_speech_engine_status(self, event: SpeechEngineStatusChanged) -> None:
+        loading = not event.available and "loading" in event.message
+        if event.available:
+            text, color = event.message, _GOOD
+        elif loading:
+            text, color = event.message, _WARN
+        else:
+            text, color = f"unavailable: {event.message}", _BAD
+        if event.component == "speech":
+            self.speech_indicator.set_status(text, color)
+        else:
+            self.speaker_indicator.set_status("ready (not checked yet)" if event.available else text,
+                                              INDICATOR_OFF if event.available else color)
+
+    def _enrollment_finished_hint(self, message: str) -> None:
+        if self._enrollment is not None:
+            self._enrollment.publish_profile_status()
+        self.statusBar().showMessage(message, 8000)
+
+    def _add_transcript(self, text: str) -> None:
+        """Transcripts live only in this widget (memory): never saved to disk."""
+        self.transcript_list.insertItem(0, f"{datetime.now():%H:%M:%S}  {text}")
+        while self.transcript_list.count() > _MAX_TRANSCRIPTS:
+            self.transcript_list.takeItem(self.transcript_list.count() - 1)
 
     def _apply_engine_status(self, event: VoiceEngineStatusChanged) -> None:
         self._voice_available = event.available
         if not event.available:
             self.engine_indicator.set_status(f"unavailable: {event.message}", STATE_COLORS[AppState.SUSPENDED])
-            self.mic_indicator.set_status("off (voice unavailable)", INDICATOR_OFF)
-            self.listening_indicator.set_status("nothing (use SIMULATION panel)", INDICATOR_OFF)
+            if self._microphone is None:
+                self.mic_indicator.set_status("off (voice unavailable)", INDICATOR_OFF)
+                self.listening_indicator.set_status("nothing (use SIMULATION panel)", INDICATOR_OFF)
         else:
             self._labels[PhraseId.WAKE] = event.wake_label or self._labels[PhraseId.WAKE]
             self._labels[PhraseId.ACTIVATION] = event.activation_label or self._labels[PhraseId.ACTIVATION]
@@ -418,13 +572,17 @@ class MainWindow(QMainWindow):
         self.stage_tracker.set_state(state)
         self.visualizer.set_state(state)
         hint = _HINTS[state].format(wake=self._labels[PhraseId.WAKE], activation=self._labels[PhraseId.ACTIVATION])
-        if state is AppState.STANDBY and not self._voice_available:
-            hint += " (voice unavailable: use the SIMULATION panel)"
+        if state in (AppState.STANDBY, AppState.INTERFACE_READY) and not self._voice_available:
+            hint += " (wake-word detection unavailable: use the SIMULATION panel)"
         self.hint_label.setText(hint)
         if state in (AppState.STANDBY, AppState.SUSPENDED):
             self.speaker_indicator.set_status("not checked", INDICATOR_OFF)
         if state is AppState.STANDBY:
             self.error_label.setText("")
+        if state is not AppState.ACTIVE:
+            self.speech_status_label.setText("Speech-to-text runs only while ACTIVE (after verification).")
+        elif not self.speech_status_label.text() or "only while ACTIVE" in self.speech_status_label.text():
+            self.speech_status_label.setText("LISTENING... speak an instruction.")
 
         # Enable only the buttons whose action is legal right now.
         self.sleep_button.setEnabled(state is AppState.ACTIVE)
@@ -433,8 +591,9 @@ class MainWindow(QMainWindow):
         if self._simulator is not None:
             self.sim_wake_button.setEnabled(state is AppState.STANDBY)
             self.sim_activation_button.setEnabled(state is AppState.INTERFACE_READY)
-            self.sim_verify_button.setEnabled(state is AppState.AUTHENTICATING)
-            self.sim_reject_button.setEnabled(state is AppState.AUTHENTICATING)
+            for button in (self.sim_verify_button, self.sim_reject_button):
+                if button is not None:
+                    button.setEnabled(state is AppState.AUTHENTICATING)
 
     def showEvent(self, event: QShowEvent) -> None:  # noqa: N802 - Qt naming
         self._refresh_mic_button()

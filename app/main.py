@@ -46,6 +46,7 @@ def main() -> int:
 
         from app.bootstrap import build_container
         from app.core.errors import OptimusError
+        from app.infrastructure.configuration import save_local_settings
         from app.ui.qt_event_bridge import QtEventBridge
         from app.ui.theme import STYLESHEET
         from app.ui.tray import AssistantTray
@@ -74,6 +75,9 @@ def main() -> int:
         bridge=bridge,
         simulator=container.simulator,
         microphone=container.voice,
+        enrollment=container.speaker_enrollment,
+        save_settings=lambda section, values: save_local_settings(container.settings.project_root,
+                                                                  section, values),
     )
 
     tray = None
@@ -96,14 +100,19 @@ def main() -> int:
 
     container.start()
 
-    # Start quietly (tray only) ONLY if voice activation can actually bring the window back.
-    start_hidden = container.settings.ui.start_hidden and container.voice is not None and tray is not None
+    # Start quietly (tray only) ONLY if the wake phrase can bring the window back AND
+    # the owner is enrolled (otherwise the user needs the window to enroll first).
+    enrolled = container.speaker_enrollment.is_enrolled()
+    start_hidden = (container.settings.ui.start_hidden and container.wake_word_available
+                    and tray is not None and enrolled)
     if start_hidden:
         logger.info("Started hidden in the system tray; say the wake phrase to open the interface")
     else:
         if container.settings.ui.start_hidden:
-            logger.info("Showing the window: voice activation or the system tray is unavailable")
+            logger.info("Showing the window: wake-word detection, the tray or a voice profile is missing")
         window.show()
+        if not enrolled and container.speaker_verification is not None:
+            window.open_voice_settings()  # first run: guide the owner to enrollment
 
     try:
         exit_code = qt_app.exec()  # runs the Qt event loop until Quit

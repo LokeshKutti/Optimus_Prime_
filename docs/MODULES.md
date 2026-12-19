@@ -68,33 +68,80 @@ as a developer tool (`OPTIMUS_SIMULATION_ENABLED=false` hides it).
 | `audio_capture.py` | Capture thread, validation, bounded queue, silence detection, reconnection | stream → `AudioChunk`s + status callbacks |
 | `wake_word_engine.py` | Thresholds, patience, cooldown, phrase gating | chunk → `EngineResult` |
 | `providers/openwakeword_provider.py` | openWakeWord ONNX inference | int16 chunk → scores per phrase |
-| `voice_activation.py` | Listening plan per state, worker thread, events, mic on/off | `StateChanged` + audio → `WakePhraseDetected`, `ActivationPhraseDetected`, `MicrophoneStatusChanged`, `ListeningPhrasesChanged`, `WakeWordScoreUpdated`, `VoiceEngineStatusChanged` |
+| `voice_activation.py` | Listening mode per state (wake phrase / verification / dictation / enrollment / off), worker thread, events, mic on/off | `StateChanged` + audio → `WakePhraseDetected`, `ActivationPhraseDetected`, `MicrophoneStatusChanged`, `ListeningModeChanged`, `SpeechActivityChanged`, `WakeWordScoreUpdated`, `VoiceEngineStatusChanged`; sentences → `UtteranceSink` |
+| `utterance_segmenter.py` (Phase 3) | Energy-based sentence detection with adaptive noise floor and quality measurements | 80 ms chunks → `Utterance` |
+| `speaker_verification/ecapa_embedder.py` (Phase 3) | The only file importing SpeechBrain/torch; loads ECAPA offline | int16 sentence → 192-number voiceprint |
+| `speaker_verification/profile_store.py` (Phase 3) | Encrypted voice profile file (atomic writes, tamper detection) | `SpeakerProfile` ⇄ `data/voice_profile.bin` |
+| `speaker_verification/verifier.py` (Phase 3) | Enrollment (leave-one-out consistency) and cosine verification; fails safe | sentences → `EnrollmentOutcome` / `VerificationResult` |
+| `speech_recognition/faster_whisper_transcriber.py` (Phase 3) | The only file importing faster-whisper; int8 CPU, offline, VAD | int16 sentence → `Transcript` |
+| `speech_recognition/transcript_filter.py` (Phase 3) | Cleans text, rejects Whisper hallucinations ("Thank you.") | text → text / "" |
 
-Dependencies: numpy, sounddevice, openwakeword (optional extra `voice`). Talks to the event bus
-and reads `StateManager.state`. **Never** changes state or runs commands.
+Dependencies: numpy, sounddevice; optional extras `voice` (openwakeword) and `speech`
+(faster-whisper, speechbrain, torch). Talks to the event bus and reads `StateManager.state`.
+**Never** changes state or runs commands.
 
-### `app/application/services/speaker_verification_service.py`: 📐 integration point
-On entering AUTHENTICATING it calls a `SpeakerVerifier` (`app/core/interfaces/speaker_verification.py`)
-and publishes `SpeakerVerificationCompleted`. Phase 2 uses `BypassSpeakerVerifier`, which marks every
-result `bypassed=True`. That shows as "BYPASSED" in the UI and audit log, and is **not authentication**.
+### `app/application/services/speaker_verification_service.py`: ✅ Phase 3
+On entering AUTHENTICATING:
+* no profile or no model → `SpeakerVerificationCompleted(verified=False, message=…)` at once;
+* otherwise it prompts for a sentence, waits (with a timeout), checks quality, verifies on
+  the `voice-inference` thread and publishes the result.
+
+Late results are discarded. `check()` is also used for every ACTIVE sentence. There is no bypass.
+
+### `app/application/services/speaker_enrollment_service.py`: ✅ Phase 3
+The user-started enrollment workflow:
+* prompts, per-sample quality feedback, building the profile in the background;
+* `SpeakerEnrollment*` and `SpeakerProfileStatusChanged` events.
+
+The first enrollment is allowed when no profile exists. Re-enrollment and deletion require
+ACTIVE after a real speaker check.
+
+### `app/application/services/speech_recognition_service.py`: ✅ Phase 3
+ACTIVE sentences: quality check → speaker check (owner only) → transcriber → `SpeechRecognized`,
+or `SpeechRecognitionFailed` with a reason. Handles duplicates, timeouts and errors. It logs
+only the transcript length, never the text, and **executes nothing**.
+
+### `app/application/services/utterance_quality.py`, `utterance_router.py`: ✅ Phase 3
+Per-purpose quality rules (enrollment strictest), and delivery of each sentence to the service for its mode.
+
+### `app/core/background_worker.py`: ✅ Phase 3
+The single `voice-inference` thread: one job at a time, drops the oldest pending job when
+overloaded, and survives failing jobs.
+
+### `app/infrastructure/security/dpapi.py`: ✅ Phase 3
+`DpapiProtector` implements `DataProtector` with Windows `CryptProtectData` through ctypes.
+
+### `app/infrastructure/configuration/local_overrides.py`: ✅ Phase 3
+`save_local_settings()` lets Voice Settings write to `config/settings.local.toml`. The
+committed defaults are never changed.
+
+### `app/ui/windows/voice_settings_dialog.py`: ✅ Phase 3
+Enroll / re-enroll / delete the profile with live prompts and feedback; choose the Whisper
+model, language and speaker threshold.
 
 ### `app/ui/tray.py`: ✅
 System-tray icon (colour = state) with menu: show window, microphone on/off, emergency stop, quit.
 
 ### `app/ui`: ✅
 `MainWindow`, `AssistantVisualizer`, `StageTracker`, `StatusIndicator`, `QtEventBridge`.
-Input: events (via bridge) and user clicks. Output: calls to `ActivationService` and the simulator.
+Input: events (via bridge) and user clicks. Output: calls to `ActivationService`, the
+enrollment service and the simulator.
+
+Phase 3 added:
+* Voice profile, Speaker check and Speech status rows;
+* the "Recognized speech" transcript list (memory only, display only);
+* the Voice Settings button.
 
 ---
 
 ## Planned modules
 
-### `app/voice/` extensions: ⏳ Phase 3
+### `app/voice/` extensions: ⏳ next phases
 | | |
 |---|---|
-| Responsibility | Speech-to-text commands (faster-whisper), real speaker verification (SpeechBrain), TTS (Piper) |
-| Input | the same `AudioCapture` stream; `StateChanged` (listen in ACTIVE) |
-| Output | `CommandRequested(text)`, real `SpeakerVerificationCompleted`, spoken feedback |
+| Responsibility | Turn `SpeechRecognized` text into `CommandRequested` (allowlist); TTS feedback (Piper); anti-spoofing |
+| Input | `SpeechRecognized` (Phase 3) |
+| Output | `CommandRequested(text)`, spoken feedback |
 | Talks to | event bus only. **Never** controls Chrome or the OS directly |
 
 ### `app/security/`: ⏳ Phase 3–4

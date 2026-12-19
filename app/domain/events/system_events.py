@@ -23,7 +23,7 @@ class StateChanged(Event):
 
 @dataclass(frozen=True, kw_only=True)
 class WakePhraseDetected(Event):
-    """The first phrase ("OPTIMUS PRIME!") was heard. Today only the UI simulation publishes it."""
+    """The first phrase ("OPTIMUS PRIME!") was heard (voice module or SIMULATION panel)."""
 
     confidence: float
 
@@ -45,9 +45,8 @@ class SpeakerVerificationCompleted(Event):
 
     verified: bool
     score: float
-    # True when NO real verification ran (Phase 2 bypass). Never treat a bypassed
-    # result as authentication; the UI and audit log show it as "BYPASSED".
-    bypassed: bool = False
+    # Why it failed (or how it passed), for the user, e.g. "VOICE PROFILE NOT ENROLLED".
+    message: str = ""
 
 
 @dataclass(frozen=True, kw_only=True)

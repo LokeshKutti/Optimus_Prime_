@@ -47,6 +47,12 @@ chunk_ms = 80
 queue_max_chunks = 50
 reconnect_interval_seconds = 2.0
 silence_warning_seconds = 3.0
+# Sentence detection (Phase 3). A frame is speech when it is louder than
+# min_speech_dbfs AND speech_above_noise_db louder than the room's background.
+min_speech_dbfs = -45.0
+speech_above_noise_db = 10.0
+end_silence_seconds = 0.7
+max_utterance_seconds = 15.0
 
 [wake_word]
 # "openwakeword" or "none" (voice disabled; use the SIMULATION panel).
@@ -63,7 +69,33 @@ patience_frames = 1
 cooldown_seconds = 2.0
 
 [speaker_verification]
-# Phase 2 has NO real speaker verification.
-# "bypass"    = skip it (shown as BYPASSED in the UI and audit log)
-# "simulated" = wait for the SIMULATION panel's accept/reject buttons
-mode = "bypass"
+# "speechbrain" = real check against your enrolled voice profile (Phase 3 default).
+# "simulated"   = DEVELOPER ONLY: the SIMULATION panel's accept/reject buttons decide.
+# There is no bypass: an unverified speaker can never activate the assistant.
+mode = "speechbrain"
+model_dir = "models/speechbrain/spkrec-ecapa-voxceleb"
+# Stored in the data folder, encrypted with Windows DPAPI. No audio is ever stored.
+profile_file = "voice_profile.bin"
+# Cosine similarity (-1..1) needed to accept a voice. Higher = stricter
+# (fewer impostors accepted, but more false rejections of you).
+threshold = 0.45
+min_enrollment_consistency = 0.5
+enrollment_samples = 5
+sample_timeout_seconds = 10.0
+min_sample_seconds = 1.0
+# Check that EVERY sentence spoken while ACTIVE is yours before transcribing it.
+verify_each_utterance = true
+
+[speech_recognition]
+enabled = true
+# English-only: tiny.en (~75 MB), base.en (~145 MB), small.en (~480 MB), medium.en (~1.5 GB).
+# Multilingual (set language, or "" to auto-detect): tiny, base, small, medium.
+# Download with:  python scripts/download_speech_models.py
+model = "base.en"
+models_dir = "models/whisper"
+language = "en"
+compute_type = "int8"
+beam_size = 5
+cpu_threads = 0
+timeout_seconds = 20.0
+duplicate_window_seconds = 3.0

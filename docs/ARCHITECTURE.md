@@ -24,7 +24,8 @@
 │                                                              │  event dataclasses (pure Python)
 └──────────────────────────────────────────────────────────────┘
   Infrastructure   app/infrastructure/   SQLite, logging, configuration loading
-  Voice            app/voice/            microphone capture + wake-word engine (Phase 2)
+  Voice            app/voice/            microphone capture, wake-word engine (Phase 2),
+                                         sentence detection, speaker + speech models (Phase 3)
   Integrations     app/integrations/     input/output adapters (simulated voice)
   Composition root app/bootstrap.py      builds and wires everything
 ```
@@ -34,7 +35,8 @@
 ```
 ui ──▶ application ──▶ core ──▶ domain
 infrastructure ──▶ core, domain        (implements core interfaces)
-voice          ──▶ core, domain        (implements WakeWordProvider/MicrophoneControl, publishes events)
+voice          ──▶ core, domain        (implements WakeWordProvider/MicrophoneControl/SpeakerVerifier/
+                                         SpeechTranscriber, publishes events, hands sentences to UtteranceSink)
 integrations   ──▶ core, domain        (publishes events)
 bootstrap      ──▶ everything          (the only place that knows concrete classes)
 ```
@@ -123,21 +125,25 @@ Security-relevant rules:
   (ACTIVE, EXECUTING). Future modules must check `StateManager.is_operational` and stop
   when they receive a `StateChanged` that leaves those states, or an `EmergencyStopRequested`.
 
-### Threads (Phase 2)
+### Threads (Phases 2 and 3)
 
 | Thread | Owns | Talks to others via |
 |---|---|---|
-| GUI (main) | all widgets, tray | `QtEventBridge` signals in; service method calls out |
+| GUI (main) | all widgets, tray, Voice Settings | `QtEventBridge` signals in; service method calls out |
 | `audio-capture` | the microphone stream | bounded queue → voice-worker; status callback → bus |
-| `voice-worker` | `WakeWordEngine` + provider | bus (detections, status); reads the listening plan set by handlers |
-| `threading.Timer` | INTERFACE_READY timeout | `ActivationService._on_timeout` |
+| `voice-worker` | `WakeWordEngine`, `UtteranceSegmenter` | bus (detections, status); sentences → `UtteranceRouter` |
+| `voice-inference` (Phase 3) | speaker model + Whisper model | jobs submitted by the three speech services; results → bus |
+| `threading.Timer` | INTERFACE_READY timeout, verification-sample timeout | the owning service |
+
+Phase 3 adds **no new application states**. Microphone use is a `ListeningMode` derived
+from the state (`mode_for_state`), plus an explicit enrollment request.
 
 Handlers that run on the GUI thread (for example, the user presses Mic OFF) only *set flags*.
 The voice-worker applies them, so nothing slow ever runs on the GUI thread.
 
 ## 5. Data flow
 
-### Activation by voice (Phase 2)
+### Activation by voice (Phase 2, completed by Phase 3)
 
 ```
 mic ─▶ AudioCapture ─▶ queue ─▶ voice-worker: WakeWordEngine (only phrases in LISTENING_PLAN[state])
@@ -146,10 +152,27 @@ mic ─▶ AudioCapture ─▶ queue ─▶ voice-worker: WakeWordEngine (only p
                ├─▶ VoiceActivationController: plan = {ACTIVATION}  (engine reset, mic stays open)
                ├─▶ MainWindow (via bridge): reveal(), "System awakened."
                └─▶ AuditService
-mic ─▶ … ActivationPhraseDetected ─▶ AUTHENTICATING ─▶ SpeakerVerificationService (BYPASS)
-     ─▶ SpeakerVerificationCompleted(bypassed=True) ─▶ ACTIVE + AssistantActivated
-          ─▶ VoiceActivationController: plan = {} ─▶ microphone closed
+mic ─▶ … ActivationPhraseDetected ─▶ AUTHENTICATING ─▶ (Phase 3: real speaker verification, below)
 ```
+
+### Verification and speech-to-text (Phase 3)
+
+```
+… ActivationPhraseDetected ─▶ AUTHENTICATING
+     ├─▶ SpeakerVerificationService: profile? ─ no ─▶ SpeakerVerificationCompleted(False, "NOT ENROLLED")
+     │        └─ yes ─▶ SpeakerVerificationStarted + VoicePrompt("say a short sentence") + timeout
+     └─▶ VoiceActivationController: mode VERIFICATION ─▶ segmenter ─▶ Utterance (memory only)
+              ─▶ UtteranceRouter ─▶ SpeakerVerificationService.handle_sample (quality check)
+              ─▶ [voice-inference] embed + cosine vs profile
+              ─▶ SpeakerVerificationCompleted(verified, score, message)
+                   ─▶ ActivationService: ACTIVE  │ INTERFACE_READY (retry) │ STANDBY (3 failures)
+ACTIVE ─▶ mode DICTATION ─▶ Utterance ─▶ SpeechRecognitionService
+     ─▶ [voice-inference] speaker check ─▶ owner? ─▶ faster-whisper ─▶ SpeechRecognized(text)
+          ─▶ MainWindow transcript list ("Recognized: …"). Nothing subscribes to execute it.
+```
+
+No event carries audio. Sentences reach the services only through the in-memory
+`UtteranceSink`, so the audit log, the UI and future subscribers cannot store audio by accident.
 
 ### Activation (simulated)
 
@@ -179,6 +202,9 @@ voice/gesture ─▶ CommandRequested(event) ─▶ CommandRouter ─▶ Command
 
 * SQLite file `data/optimus.db`; schema versioned with `PRAGMA user_version`.
 * Only short text records are stored, never raw audio or video by default.
+* Phase 3: the voice profile (one averaged voiceprint) is DPAPI-encrypted in
+  `data/voice_profile.bin`. Enrollment and verification audio stays in memory only.
+  Transcripts are shown in the UI but never written to the log or the database.
 * `data/`, `.env`, `*.wav` and `models/*` are git-ignored.
 
 ## 7. Error handling

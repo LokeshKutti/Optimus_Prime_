@@ -38,3 +38,32 @@ LISTENING_PLAN: dict[AppState, frozenset[PhraseId]] = {
 
 def phrases_for_state(state: AppState) -> frozenset[PhraseId]:
     return LISTENING_PLAN.get(state, frozenset())
+
+
+class ListeningMode(str, Enum):
+    """What the microphone audio is used for right now (Phase 3).
+
+    Not an application state: it is DERIVED from the state (plus an explicit
+    enrollment request), so it can never disagree with the state machine.
+    """
+
+    OFF = "off"                    # microphone closed
+    WAKE_PHRASE = "wake_phrase"    # wake-word engine scores every 80 ms frame
+    VERIFICATION = "verification"  # capture ONE sentence to verify the speaker
+    DICTATION = "dictation"        # capture sentences for speech-to-text
+    ENROLLMENT = "enrollment"      # capture the owner's enrollment sentences (user-started only)
+
+
+# Microphone use per state. States not listed keep the microphone CLOSED.
+# ENROLLMENT is never derived from a state: only the user's explicit
+# "Enroll my voice" request turns it on (no silent enrollment).
+LISTENING_MODES: dict[AppState, ListeningMode] = {
+    AppState.STANDBY: ListeningMode.WAKE_PHRASE,
+    AppState.INTERFACE_READY: ListeningMode.WAKE_PHRASE,
+    AppState.AUTHENTICATING: ListeningMode.VERIFICATION,
+    AppState.ACTIVE: ListeningMode.DICTATION,
+}
+
+
+def mode_for_state(state: AppState) -> ListeningMode:
+    return LISTENING_MODES.get(state, ListeningMode.OFF)

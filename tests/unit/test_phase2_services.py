@@ -5,10 +5,6 @@ from __future__ import annotations
 import pytest
 
 from app.application.services.activation_service import ActivationPolicy, ActivationService
-from app.application.services.speaker_verification_service import (
-    BypassSpeakerVerifier,
-    SpeakerVerificationService,
-)
 from app.core.errors import InvalidStateTransitionError
 from app.core.event_bus import EventBus
 from app.core.state_manager import StateManager
@@ -58,20 +54,28 @@ def test_listening_plan_matches_the_activation_design() -> None:
             assert phrases_for_state(state) == frozenset(), state  # microphone closed
 
 
-def test_bypass_verification_activates_and_is_marked(recorded_events: list[Event], service: ActivationService,
-                                                    state_manager: StateManager, event_bus: EventBus) -> None:
-    # recorded_events is listed FIRST so it subscribes before the service enters STANDBY
-    SpeakerVerificationService(event_bus, BypassSpeakerVerifier()).start()
-    event_bus.publish(WakePhraseDetected(source="test", confidence=0.9))
-    event_bus.publish(ActivationPhraseDetected(source="test", confidence=0.9))
+def test_simulated_verification_is_ignored_unless_simulated_mode(
+        recorded_events: list[Event], state_manager: StateManager, event_bus: EventBus,
+        fake_scheduler: FakeScheduler) -> None:
+    """Phase 3: no button may authenticate anyone while real verification is enabled."""
+    real = ActivationService(state_manager, event_bus, ActivationPolicy(), scheduler=fake_scheduler)
+    real.start()
+    event_bus.publish(WakePhraseDetected(source="simulation", confidence=1.0))
+    event_bus.publish(ActivationPhraseDetected(source="simulation", confidence=1.0))
+    event_bus.publish(SpeakerVerificationCompleted(source="simulation", verified=True, score=0.95))
+    assert state_manager.state is AppState.AUTHENTICATING          # still waiting for a REAL check
+    assert not any(isinstance(e, AssistantActivated) for e in recorded_events)
+
+
+def test_simulated_mode_lets_the_simulation_panel_decide(
+        state_manager: StateManager, event_bus: EventBus, fake_scheduler: FakeScheduler) -> None:
+    dev = ActivationService(state_manager, event_bus, ActivationPolicy(allow_simulated_verification=True),
+                            scheduler=fake_scheduler)
+    dev.start()
+    event_bus.publish(WakePhraseDetected(source="simulation", confidence=1.0))
+    event_bus.publish(ActivationPhraseDetected(source="simulation", confidence=1.0))
+    event_bus.publish(SpeakerVerificationCompleted(source="simulation", verified=True, score=0.95))
     assert state_manager.state is AppState.ACTIVE
-    result = next(e for e in recorded_events if isinstance(e, SpeakerVerificationCompleted))
-    assert result.bypassed and result.source == "speaker-verification:bypass"
-    changes = [e for e in recorded_events if isinstance(e, StateChanged)]
-    assert "BYPASSED" in changes[-1].reason
-    assert [e.current for e in changes] == [
-        AppState.STANDBY, AppState.INTERFACE_READY, AppState.AUTHENTICATING, AppState.ACTIVE]
-    assert sum(isinstance(e, AssistantActivated) for e in recorded_events) == 1
 
 
 def test_unrecoverable_error_enters_error_state(service: ActivationService, state_manager: StateManager,

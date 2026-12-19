@@ -70,6 +70,11 @@ class AudioSettings:
     queue_max_chunks: int = 50       # ~4 s of audio buffered if inference falls behind
     reconnect_interval_seconds: float = 2.0
     silence_warning_seconds: float = 3.0
+    # Sentence detection (Phase 3: verification, enrollment, speech-to-text)
+    min_speech_dbfs: float = -45.0          # quieter than this is never speech
+    speech_above_noise_db: float = 10.0     # speech must be this much louder than the room
+    end_silence_seconds: float = 0.7        # pause that ends a sentence
+    max_utterance_seconds: float = 15.0
 
 
 @dataclass(frozen=True)
@@ -86,9 +91,30 @@ class WakeWordSettings:
 
 @dataclass(frozen=True)
 class SpeakerVerificationSettings:
-    # "bypass"    = no verification (Phase 2 default; shown as BYPASSED everywhere)
-    # "simulated" = wait for the SIMULATION panel's accept/reject buttons
-    mode: str = "bypass"
+    # "speechbrain" = real verification against the enrolled voice profile (default)
+    # "simulated"   = DEVELOPER ONLY: the SIMULATION panel's accept/reject buttons decide
+    mode: str = "speechbrain"
+    model_dir: str = "models/speechbrain/spkrec-ecapa-voxceleb"
+    profile_file: str = "voice_profile.bin"        # inside the data folder, DPAPI-encrypted
+    threshold: float = 0.45                         # cosine similarity needed to verify (-1..1)
+    min_enrollment_consistency: float = 0.5         # each enrollment sample vs the profile
+    enrollment_samples: int = 5
+    sample_timeout_seconds: float = 10.0            # time to start speaking after "ROLL ON"
+    min_sample_seconds: float = 1.0                 # speech needed in the verification sentence
+    verify_each_utterance: bool = True              # check every sentence while ACTIVE
+
+
+@dataclass(frozen=True)
+class SpeechRecognitionSettings:
+    enabled: bool = True
+    model: str = "base.en"            # tiny.en, base.en, small.en, medium.en, or multilingual tiny/base/small/medium
+    models_dir: str = "models/whisper"
+    language: str = "en"              # "" = auto-detect (multilingual models only)
+    compute_type: str = "int8"        # int8 = fastest on CPU; float32 = slightly more accurate
+    beam_size: int = 5
+    cpu_threads: int = 0              # 0 = let CTranslate2 decide
+    timeout_seconds: float = 20.0
+    duplicate_window_seconds: float = 3.0
 
 
 @dataclass(frozen=True)
@@ -104,6 +130,7 @@ class Settings:
     audio: AudioSettings = field(default_factory=AudioSettings)
     wake_word: WakeWordSettings = field(default_factory=WakeWordSettings)
     speaker_verification: SpeakerVerificationSettings = field(default_factory=SpeakerVerificationSettings)
+    speech_recognition: SpeechRecognitionSettings = field(default_factory=SpeechRecognitionSettings)
 
     def resolve_path(self, value: str) -> Path:
         """Turn a configured path into an absolute one (relative = project root)."""
@@ -123,6 +150,14 @@ class Settings:
     def database_file(self) -> Path:
         return self.data_dir / self.database.file_name
 
+    @property
+    def voice_profile_file(self) -> Path:
+        return self.data_dir / self.speaker_verification.profile_file
+
+    @property
+    def whisper_model_dir(self) -> Path:
+        return self.resolve_path(self.speech_recognition.models_dir) / self.speech_recognition.model
+
 
 # ---------------------------------------------------------------- loading ---
 
@@ -135,6 +170,7 @@ _SECTIONS: dict[str, type] = {
     "audio": AudioSettings,
     "wake_word": WakeWordSettings,
     "speaker_verification": SpeakerVerificationSettings,
+    "speech_recognition": SpeechRecognitionSettings,
 }
 
 # Environment variable -> (section, key). Only these are read from the environment.
@@ -145,7 +181,12 @@ _ENV_OVERRIDES: dict[str, tuple[str, str]] = {
     "OPTIMUS_START_HIDDEN": ("ui", "start_hidden"),
     "OPTIMUS_AUDIO_DEVICE": ("audio", "device"),
     "OPTIMUS_WAKE_WORD_PROVIDER": ("wake_word", "provider"),
+    "OPTIMUS_SPEAKER_VERIFICATION_MODE": ("speaker_verification", "mode"),
+    "OPTIMUS_WHISPER_MODEL": ("speech_recognition", "model"),
 }
+
+WHISPER_MODELS = ("tiny.en", "base.en", "small.en", "medium.en", "tiny", "base", "small", "medium")
+_COMPUTE_TYPES = ("int8", "int8_float32", "float32")
 
 
 def _read_toml(path: Path) -> dict[str, Any]:
@@ -229,8 +270,34 @@ def _validate(settings: Settings) -> None:
     if wake.patience_frames < 1 or wake.cooldown_seconds < 0:
         raise ConfigurationError("wake_word.patience_frames must be >= 1 and cooldown_seconds >= 0")
 
-    if settings.speaker_verification.mode not in ("bypass", "simulated"):
-        raise ConfigurationError("speaker_verification.mode must be 'bypass' or 'simulated'")
+    if audio.max_utterance_seconds <= 1 or audio.end_silence_seconds <= 0:
+        raise ConfigurationError("audio.max_utterance_seconds must be > 1 and end_silence_seconds > 0")
+
+    speaker = settings.speaker_verification
+    if speaker.mode == "bypass":
+        raise ConfigurationError(
+            'speaker_verification.mode = "bypass" was removed in Phase 3: an unverified speaker must '
+            'never activate the assistant. Use "speechbrain" (or "simulated" for development).')
+    if speaker.mode not in ("speechbrain", "simulated"):
+        raise ConfigurationError("speaker_verification.mode must be 'speechbrain' or 'simulated'")
+    if not 0.0 < speaker.threshold < 1.0 or not 0.0 < speaker.min_enrollment_consistency < 1.0:
+        raise ConfigurationError("speaker_verification thresholds must be between 0 and 1 (exclusive)")
+    if not 3 <= speaker.enrollment_samples <= 6:
+        raise ConfigurationError("speaker_verification.enrollment_samples must be 3..6")
+    if speaker.sample_timeout_seconds <= 0 or speaker.min_sample_seconds <= 0:
+        raise ConfigurationError("speaker_verification timings must be > 0")
+
+    speech = settings.speech_recognition
+    if speech.model not in WHISPER_MODELS:
+        raise ConfigurationError(f"speech_recognition.model must be one of {list(WHISPER_MODELS)}")
+    if speech.model.endswith(".en") and speech.language not in ("en", ""):
+        raise ConfigurationError(
+            f"speech_recognition.model {speech.model!r} is English-only; use a multilingual model "
+            f"(e.g. 'base') for language {speech.language!r}")
+    if speech.compute_type not in _COMPUTE_TYPES:
+        raise ConfigurationError(f"speech_recognition.compute_type must be one of {list(_COMPUTE_TYPES)}")
+    if not 1 <= speech.beam_size <= 10 or speech.cpu_threads < 0 or speech.timeout_seconds <= 0:
+        raise ConfigurationError("speech_recognition: beam_size 1..10, cpu_threads >= 0, timeout > 0")
 
 
 def load_settings(

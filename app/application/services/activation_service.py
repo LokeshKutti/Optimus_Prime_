@@ -9,9 +9,8 @@
     any running state --EmergencyStopRequested--> SUSPENDED
     any state --ErrorOccurred(recoverable=False)--> ERROR
 
-The service does not care WHO publishes those events. Today it is the UI
-simulation panel; in Phase 2 it will be the voice module. Nothing here
-changes when that happens.
+The service does not care WHO publishes those events: the voice module, the
+speaker-verification service, or the SIMULATION panel in development.
 """
 
 from __future__ import annotations
@@ -37,6 +36,7 @@ from app.domain.models.app_state import AppState
 logger = logging.getLogger(__name__)
 
 SOURCE = "activation"
+SIMULATION_SOURCE = "simulation"
 
 
 @dataclass(frozen=True)
@@ -50,6 +50,10 @@ class ActivationPolicy:
 
     interface_ready_timeout_seconds: float = 30.0
     max_authentication_attempts: int = 3
+    # Only in the developer "simulated" verification mode may the SIMULATION
+    # panel decide verification. Otherwise its results are ignored, so a button
+    # can never authenticate anyone.
+    allow_simulated_verification: bool = False
 
 
 class Cancellable(Protocol):
@@ -154,15 +158,14 @@ class ActivationService:
         if self._state.state is not AppState.AUTHENTICATING:
             logger.warning("Verification result ignored in state %s", self._state.state.value)
             return
+        if event.source == SIMULATION_SOURCE and not self._policy.allow_simulated_verification:
+            logger.warning("Simulated verification result ignored: real speaker verification is enabled")
+            return
         if event.verified:
             with self._lock:
                 self._failed_attempts = 0
-            reason = (
-                "Speaker verification BYPASSED (not implemented)"
-                if event.bypassed
-                else f"Speaker verified (score {event.score:.2f})"
-            )
-            self._state.transition_to(AppState.ACTIVE, reason=reason, source=event.source)
+            self._state.transition_to(
+                AppState.ACTIVE, reason=f"Speaker verified (score {event.score:.2f})", source=event.source)
             self._bus.publish(AssistantActivated(source=SOURCE))
             return
 
@@ -170,16 +173,17 @@ class ActivationService:
             self._failed_attempts += 1
             attempts = self._failed_attempts
         limit = self._policy.max_authentication_attempts
+        why = f": {event.message}" if event.message else ""
         if attempts >= limit:
             self._state.transition_to(
                 AppState.STANDBY,
-                reason=f"Speaker verification failed {attempts}/{limit} times",
+                reason=f"Speaker verification failed {attempts}/{limit} times{why}",
                 source=event.source,
             )
         else:
             self._state.transition_to(
                 AppState.INTERFACE_READY,
-                reason=f"Speaker not verified (attempt {attempts}/{limit})",
+                reason=f"Speaker not verified (attempt {attempts}/{limit}){why}",
                 source=event.source,
             )
             self._start_timeout()

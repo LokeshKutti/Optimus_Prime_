@@ -1,22 +1,31 @@
-"""Connects microphone + wake-word engine to the application through events.
+"""Connects the microphone to the application through events (Phases 2 and 3).
 
 Responsibilities
 ----------------
-* Decide WHAT to listen for from the current state (``LISTENING_PLAN``):
-  STANDBY -> only the wake phrase; INTERFACE_READY -> only the activation
-  phrase; every other state -> microphone closed.
-* Publish ``WakePhraseDetected`` / ``ActivationPhraseDetected``. The existing
-  Phase 1 ``ActivationService`` decides what they mean for the state.
-* Report microphone and engine status for the UI and the audit log.
+* Decide WHAT the microphone is used for, from the current state
+  (``mode_for_state``) plus an explicit enrollment request:
+
+      STANDBY / INTERFACE_READY -> WAKE_PHRASE  (wake-word engine, Phase 2)
+      AUTHENTICATING            -> VERIFICATION (one sentence -> speaker check)
+      ACTIVE                    -> DICTATION    (sentences -> speech-to-text)
+      user pressed "Enroll"     -> ENROLLMENT   (sentences -> voice profile)
+      every other state         -> OFF          (microphone closed)
+
+* WAKE_PHRASE: publish ``WakePhraseDetected`` / ``ActivationPhraseDetected``.
+  The Phase 1 ``ActivationService`` decides what they mean for the state.
+* Sentence modes: cut the stream into ``Utterance`` objects with the
+  ``UtteranceSegmenter`` and hand them, in memory, to the ``UtteranceSink``
+  (the application layer). This module never verifies or transcribes itself.
+* Report microphone, engine and listening status for the UI and audit log.
 * Let the user switch the microphone off completely.
 
 Threading model
 ---------------
 Event handlers (which may run on ANY thread, including the Qt GUI thread)
-only record the desired listening plan and wake the worker. The single
-``voice-worker`` thread owns AudioCapture and WakeWordEngine and applies the
-plan. So nothing slow ever runs on the UI thread, and the engine is never
-used by two threads at once.
+only record what is wanted and wake the worker. The single ``voice-worker``
+thread owns AudioCapture, WakeWordEngine and the segmenter and applies the
+plan. Heavy model work happens on a different thread (``voice-inference``,
+see app/core/background_worker.py), so capture never stalls.
 """
 
 from __future__ import annotations
@@ -27,6 +36,7 @@ import time
 from collections.abc import Callable
 
 from app.core.event_bus import EventBus
+from app.core.interfaces.utterance import UtteranceSink
 from app.core.state_manager import StateManager
 from app.domain.events.system_events import (
     ActivationPhraseDetected,
@@ -35,19 +45,35 @@ from app.domain.events.system_events import (
     WakePhraseDetected,
 )
 from app.domain.events.voice_events import (
-    ListeningPhrasesChanged,
+    ListeningModeChanged,
     MicrophoneStatusChanged,
+    SpeakerEnrollmentCompleted,
+    SpeakerEnrollmentStarted,
+    SpeechActivityChanged,
     VoiceEngineStatusChanged,
     WakeWordScoreUpdated,
 )
 from app.domain.models.app_state import AppState
-from app.domain.models.voice import MicrophoneStatus, PhraseId, phrases_for_state
+from app.domain.models.voice import (
+    ListeningMode,
+    MicrophoneStatus,
+    PhraseId,
+    mode_for_state,
+    phrases_for_state,
+)
 from app.voice.audio_capture import AudioCapture
+from app.voice.utterance_segmenter import SegmenterConfig, UtteranceSegmenter
 from app.voice.wake_word_engine import Detection, WakeWordEngine
 
 logger = logging.getLogger(__name__)
 
 SOURCE = "voice"
+
+_SENTENCE_MODES = frozenset({ListeningMode.VERIFICATION, ListeningMode.DICTATION, ListeningMode.ENROLLMENT})
+
+# (mode, wake phrases scored in that mode)
+Plan = tuple[ListeningMode, frozenset[PhraseId]]
+_OFF: Plan = (ListeningMode.OFF, frozenset())
 
 
 class VoiceActivationController:
@@ -58,9 +84,12 @@ class VoiceActivationController:
         event_bus: EventBus,
         state_manager: StateManager,
         capture: AudioCapture,
-        engine: WakeWordEngine,
+        engine: WakeWordEngine | None,
         *,
         phrase_labels: dict[PhraseId, str],
+        segmenter_config: SegmenterConfig | None = None,
+        on_utterance: UtteranceSink | None = None,
+        wake_unavailable_reason: str = "",
         score_interval_seconds: float = 0.25,
         max_consecutive_failures: int = 3,
         clock: Callable[[], float] = time.monotonic,
@@ -70,47 +99,52 @@ class VoiceActivationController:
         self._capture = capture
         self._engine = engine
         self._labels = phrase_labels
+        self._on_utterance = on_utterance
+        self._wake_unavailable_reason = wake_unavailable_reason
         self._score_interval = score_interval_seconds
         self._max_failures = max_consecutive_failures
         self._clock = clock
+        self._segmenter = UtteranceSegmenter(segmenter_config or SegmenterConfig(),
+                                             on_activity=self._on_speech_activity)
 
         self._lock = threading.Lock()
-        self._wanted: frozenset[PhraseId] = frozenset()
+        self._current_state: AppState = state_manager.state
         self._mic_enabled = True
-        self._failed = False            # engine disabled after repeated inference failures
+        self._enrolling = False
+        self._failed = False            # wake engine disabled after repeated inference failures
+        self._applied_mode = ListeningMode.OFF
         self._wake = threading.Event()  # "plan changed, re-check"
         self._stop = threading.Event()
         self._worker: threading.Thread | None = None
-        self._unsubscribe: Callable[[], None] | None = None
+        self._unsubscribers: list[Callable[[], None]] = []
+
+    @property
+    def wake_word_available(self) -> bool:
+        return self._engine is not None
 
     # ------------------------------------------------------------ lifecycle
 
     def start(self) -> None:
-        self._unsubscribe = self._bus.subscribe(StateChanged, self._on_state_changed)
-        self._set_wanted(self._state.state)
-        provider = self._engine.provider
-        stand_in = any(provider.is_stand_in(p.value) for p in PhraseId)
-        self._bus.publish(
-            VoiceEngineStatusChanged(
-                source=SOURCE,
-                available=True,
-                provider=provider.name,
-                message="STAND-IN models: not the real phrases" if stand_in else "Custom phrase models loaded",
-                wake_label=self._labels[PhraseId.WAKE],
-                activation_label=self._labels[PhraseId.ACTIVATION],
-                stand_in=stand_in,
-            )
-        )
+        self._unsubscribers = [
+            self._bus.subscribe(StateChanged, self._on_state_changed),
+            self._bus.subscribe(SpeakerEnrollmentStarted, self._on_enrollment_started),
+            self._bus.subscribe(SpeakerEnrollmentCompleted, self._on_enrollment_completed),
+        ]
+        with self._lock:
+            self._current_state = self._state.state
+        self._publish_engine_status()
         self._stop.clear()
+        self._wake.set()
         self._worker = threading.Thread(target=self._run, name="voice-worker", daemon=True)
         self._worker.start()
-        logger.info("Voice activation started (provider=%s, stand_in=%s)", provider.name, stand_in)
+        logger.info("Voice started (wake-word engine %s)",
+                    "available" if self._engine is not None else "unavailable")
 
     def stop(self, timeout: float = 5.0) -> None:
         """Stop listening, release the microphone and model. Safe to call twice."""
-        if self._unsubscribe is not None:
-            self._unsubscribe()
-            self._unsubscribe = None
+        for unsubscribe in self._unsubscribers:
+            unsubscribe()
+        self._unsubscribers.clear()
         self._stop.set()
         self._wake.set()
         worker = self._worker
@@ -120,7 +154,8 @@ class VoiceActivationController:
                 logger.error("voice-worker did not stop within %.1f s", timeout)
         self._worker = None
         self._capture.stop(reason="Microphone off (application stopping)")  # in case the worker could not
-        self._engine.close()
+        if self._engine is not None:
+            self._engine.close()
 
     # ----------------------------------------------------- MicrophoneControl
 
@@ -138,34 +173,72 @@ class VoiceActivationController:
     # ------------------------------------------------------- event handlers
 
     def _on_state_changed(self, event: StateChanged) -> None:
-        if event.current in (AppState.STANDBY,):
-            with self._lock:
-                self._failed = False  # a fresh standby (e.g. after Resume) retries a failed engine
-        self._set_wanted(event.current)
-
-    def _set_wanted(self, state: AppState) -> None:
         with self._lock:
-            self._wanted = phrases_for_state(state)
+            self._current_state = event.current
+            if event.current is AppState.STANDBY:
+                self._failed = False  # a fresh standby (e.g. after Resume) retries a failed engine
         self._wake.set()
+
+    def _on_enrollment_started(self, event: SpeakerEnrollmentStarted) -> None:
+        with self._lock:
+            self._enrolling = True
+        self._wake.set()
+
+    def _on_enrollment_completed(self, event: SpeakerEnrollmentCompleted) -> None:
+        with self._lock:
+            self._enrolling = False
+        self._wake.set()
+
+    def _on_speech_activity(self, speaking: bool) -> None:
+        self._bus.publish(SpeechActivityChanged(source=SOURCE, mode=self._applied_mode, speaking=speaking))
+
+    # ------------------------------------------------------- planning
+
+    def _desired_plan(self) -> Plan:
+        with self._lock:
+            if not self._mic_enabled:
+                return _OFF
+            if self._enrolling:
+                return (ListeningMode.ENROLLMENT, frozenset()) if self._on_utterance else _OFF
+            state = self._current_state
+            failed = self._failed
+        mode = mode_for_state(state)
+        if mode is ListeningMode.WAKE_PHRASE:
+            if self._engine is None or failed:
+                return _OFF
+            return mode, phrases_for_state(state)
+        if mode in _SENTENCE_MODES and self._on_utterance is None:
+            return _OFF
+        return mode, frozenset()
+
+    def _off_reason(self) -> str:
+        with self._lock:
+            if not self._mic_enabled:
+                return "disabled by user"
+            if self._failed:
+                return "voice engine failed"
+            state = self._current_state
+        if mode_for_state(state) is ListeningMode.WAKE_PHRASE and self._engine is None:
+            return "wake-word models not installed"
+        return "not needed in this state"
 
     # ------------------------------------------------------- worker thread
 
     def _run(self) -> None:
-        applied: frozenset[PhraseId] | None = None
+        applied: Plan | None = None
         failures = 0
         peaks: dict[PhraseId, float] = {}
         last_score_publish = self._clock()
         try:
             while not self._stop.is_set():
-                with self._lock:
-                    wanted = self._wanted if (self._mic_enabled and not self._failed) else frozenset()
-
+                wanted = self._desired_plan()
                 if wanted != applied:
                     self._apply_plan(wanted)
                     applied = wanted
                     peaks.clear()
+                mode, _ = applied
 
-                if not wanted:
+                if mode is ListeningMode.OFF:
                     self._wake.wait(0.5)  # idle until the plan changes
                     self._wake.clear()
                     continue
@@ -175,11 +248,14 @@ class VoiceActivationController:
                     continue
                 if self._wake.is_set():  # plan may have changed while we waited
                     self._wake.clear()
-                    with self._lock:
-                        still_wanted = self._wanted if (self._mic_enabled and not self._failed) else frozenset()
-                    if still_wanted != applied:
+                    if self._desired_plan() != applied:
                         continue  # drop this chunk; it belongs to the old listening context
 
+                if mode in _SENTENCE_MODES:
+                    self._process_sentence_chunk(mode, chunk.samples)
+                    continue
+
+                assert self._engine is not None
                 try:
                     result = self._engine.process(chunk.samples)
                     failures = 0
@@ -208,21 +284,53 @@ class VoiceActivationController:
             self._bus.publish(ErrorOccurred(source=SOURCE, message=f"Voice module crashed: {exc}",
                                             recoverable=False))
         finally:
+            self._segmenter.reset()
             self._capture.stop(reason="Microphone off (voice stopped)")
             logger.info("voice-worker stopped")
 
-    def _apply_plan(self, wanted: frozenset[PhraseId]) -> None:
-        self._engine.set_enabled_phrases(wanted)
-        if wanted:
-            self._capture.start()
+    def _process_sentence_chunk(self, mode: ListeningMode, samples: object) -> None:
+        utterance = self._segmenter.process(samples)  # type: ignore[arg-type]
+        if utterance is None or self._on_utterance is None:
+            return
+        logger.debug("Captured %.1f s sentence in %s mode (level %.0f dBFS, SNR %.0f dB)",
+                     utterance.duration_seconds, mode.value, utterance.level_dbfs, utterance.snr_db)
+        try:
+            self._on_utterance(mode, utterance)
+        except Exception:  # noqa: BLE001 - a failing consumer must not stop the microphone
+            logger.exception("Utterance consumer failed")
+
+    def _apply_plan(self, plan: Plan) -> None:
+        mode, phrases = plan
+        self._segmenter.reset()
+        self._applied_mode = mode
+        if self._engine is not None:
+            self._engine.set_enabled_phrases(phrases)
+        if mode is ListeningMode.OFF:
+            self._capture.stop(reason=f"Microphone off ({self._off_reason()})")
         else:
-            with self._lock:
-                reason = "disabled by user" if not self._mic_enabled else (
-                    "voice engine failed" if self._failed else "not needed in this state")
-            self._capture.stop(reason=f"Microphone off ({reason})")
-        self._bus.publish(ListeningPhrasesChanged(
-            source=SOURCE, phrases=tuple(sorted(wanted, key=lambda p: p.value))))
-        logger.info("Listening for: %s", [p.value for p in wanted] or "nothing (microphone closed)")
+            self._capture.start()
+        self._bus.publish(ListeningModeChanged(
+            source=SOURCE, mode=mode, phrases=tuple(sorted(phrases, key=lambda p: p.value))))
+        logger.info("Listening mode: %s%s", mode.value,
+                    f" {[p.value for p in phrases]}" if phrases else "")
+
+    def _publish_engine_status(self) -> None:
+        if self._engine is None:
+            self._bus.publish(VoiceEngineStatusChanged(
+                source=SOURCE, available=False, provider="none",
+                message=self._wake_unavailable_reason or "wake-word engine unavailable"))
+            return
+        provider = self._engine.provider
+        stand_in = any(provider.is_stand_in(p.value) for p in PhraseId)
+        self._bus.publish(VoiceEngineStatusChanged(
+            source=SOURCE,
+            available=True,
+            provider=provider.name,
+            message="STAND-IN models: not the real phrases" if stand_in else "Custom phrase models loaded",
+            wake_label=self._labels[PhraseId.WAKE],
+            activation_label=self._labels[PhraseId.ACTIVATION],
+            stand_in=stand_in,
+        ))
 
     def _publish_detection(self, detection: Detection) -> None:
         if detection.phrase_id is PhraseId.WAKE:

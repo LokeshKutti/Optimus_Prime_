@@ -23,6 +23,15 @@ dependencies = [
 voice = [
     "openwakeword>=0.6,<0.7",    # pulls onnxruntime, scipy, scikit-learn
 ]
+# Phase 3: speaker verification + speech-to-text (CPU). Optional: without it the app
+# starts and reports "unavailable"; it never activates an unverified speaker.
+# torch is large: install the CPU build (see docs/PHASE_3_SPEAKER_VERIFICATION_AND_STT.md).
+speech = [
+    "faster-whisper>=1.2,<1.3",  # Whisper on CTranslate2 (pulls ctranslate2, tokenizers, huggingface_hub)
+    "speechbrain>=1.1,<1.2",     # ECAPA speaker embeddings (needs torch + torchaudio)
+    "torch>=2.4",
+    "torchaudio>=2.4",
+]
 dev = [
     "pytest>=8.0",
 ]

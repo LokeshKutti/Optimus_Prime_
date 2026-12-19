@@ -1,8 +1,10 @@
 """SIMULATED voice input - for development only.
 
-THIS IS NOT VOICE RECOGNITION. It publishes the same events the real voice
-module (Phase 2) will publish, so the activation workflow, UI and audit trail
-can be developed and tested today. Every event it publishes carries
+THIS IS NOT VOICE RECOGNITION. It publishes the same events as the real voice
+module, so the workflow can be tested without trained wake-word models.
+The speaker ACCEPTED/REJECTED buttons are only offered in the developer
+``speaker_verification.mode = "simulated"``; with real verification enabled
+the SIMULATION panel cannot authenticate anyone. Every event it publishes carries
 ``source="simulation"`` so the audit log never confuses it with real input.
 """
 
@@ -30,5 +32,6 @@ class SimulatedVoiceInput:
 
     def speaker_verification(self, verified: bool) -> None:
         self._bus.publish(
-            SpeakerVerificationCompleted(source=SOURCE, verified=verified, score=0.95 if verified else 0.20)
+            SpeakerVerificationCompleted(source=SOURCE, verified=verified, score=0.95 if verified else 0.20,
+                                         message="SIMULATED")
         )

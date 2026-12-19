@@ -38,3 +38,11 @@ class MicrophoneNotFoundError(AudioDeviceError):
 
 class WakeWordModelError(OptimusError):
     """A wake-word model is missing, unreadable, or its runtime is not installed."""
+
+
+class SpeechModelError(OptimusError):
+    """A Phase 3 model (speaker or speech) is missing, unreadable, or its runtime is not installed."""
+
+
+class SpeakerProfileError(OptimusError):
+    """The stored voice profile is unreadable, corrupted, or was made by a different model."""

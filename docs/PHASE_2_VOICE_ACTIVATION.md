@@ -1,5 +1,7 @@
 # Phase 2: Voice Activation & Wake-Word Engine
 
+> **Phase 3 update:** the speaker-verification bypass described below was replaced by real verification, and the microphone now stays open in AUTHENTICATING and ACTIVE. See [PHASE_3_SPEAKER_VERIFICATION_AND_STT.md](PHASE_3_SPEAKER_VERIFICATION_AND_STT.md).
+
 > **Status (honest summary)**
 > * ✅ Microphone capture, device selection, disconnection and recovery, and the two-stage
 >   activation state machine are implemented and tested. The pipeline has been run on real hardware.

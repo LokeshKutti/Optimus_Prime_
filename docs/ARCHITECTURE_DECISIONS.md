@@ -44,7 +44,7 @@ the ActivationService moves to SUSPENDED. Leaving SUSPENDED always goes to STAND
 **Consequences.** After a stop, the user must repeat wake phrase → "ROLL ON!" → verification.
 This is safer than resuming straight into ACTIVE.
 
-## ADR-006: Speaker verification runs on the "ROLL ON!" utterance
+## ADR-006: Speaker verification runs on the "ROLL ON!" utterance (superseded by ADR-022)
 **Context.** The brief says: wake phrase → interface → verify speaker → second phrase.
 Verification could run on the wake phrase, on the second phrase, or on both.
 **Decision.** INTERFACE_READY → (phrase heard) → AUTHENTICATING → ACTIVE. The audio that
@@ -134,7 +134,7 @@ because its failures are counted by the outer call.
 is missing. Generic pretrained models can be configured explicitly for pipeline tests. The provider
 detects them by name, and the UI shows "STAND-IN" in amber. Nothing silently replaces the real phrases.
 
-## ADR-020: Speaker verification bypass is explicit
+## ADR-020: Speaker verification bypass is explicit (superseded by ADR-023)
 **Decision.** `SpeakerVerificationService` + `SpeakerVerifier` Protocol now, so Phase 3 changes only
 the verifier. Phase 2's `BypassSpeakerVerifier` sets `bypassed=True`, which the audit log records as
 "BYPASSED: no speaker verification performed".
@@ -142,6 +142,59 @@ the verifier. Phase 2's `BypassSpeakerVerifier` sets `bypassed=True`, which the 
 ## ADR-021: Start hidden in the system tray only when voice can reopen the window
 **Decision.** `ui.start_hidden = true` takes effect only if voice activation loaded and a system tray
 exists; otherwise the window is shown. Closing the window hides it to the tray, and Quit is in the tray menu.
+
+## ADR-022: Verify a sentence spoken after "ROLL ON!" (Phase 3)
+**Context.** "ROLL ON" lasts under a second. Speaker embeddings from that little audio are unreliable.
+**Decision.** In AUTHENTICATING, the assistant asks for a short sentence (at least 1 s of speech,
+10 s timeout) and verifies that. A sentence that is too short is not counted as a failed attempt.
+**Trade-off.** One extra step for the user, in exchange for much more reliable verification.
+The owner chose this option before Phase 3 started.
+
+## ADR-023: No bypass; every failure means "not verified" (Phase 3)
+**Decision.**
+* The `bypass` mode is removed; a config that still contains it stops at startup with an explanation.
+* A missing model, a missing, corrupted or foreign profile, a timeout or an error all
+  publish `verified=False` with a message.
+* SIMULATION results are ignored by `ActivationService` unless `mode = "simulated"`
+  (developer only).
+
+## ADR-024: Microphone modes derived from the state; sentences never on the event bus
+**Decision.**
+* The Phase 2 controller stays the single microphone owner. `ListeningMode`
+  (`mode_for_state` plus an explicit enrollment request) replaces the phrase-only plan.
+  No new application states.
+* Sentences go to the application through `UtteranceSink`, in memory only, so no subscriber
+  can store audio by accident.
+
+## ADR-025: One background thread for both models
+**Decision.** `BackgroundWorker("voice-inference")` runs speaker checks, profile building and
+transcription one at a time, and drops the oldest job when overloaded.
+**Why.** A 4-core CPU gets slower, not faster, running two models at once. Each model is used
+by one thread only, and the UI thread never waits.
+
+## ADR-026: SpeechBrain ECAPA + cosine similarity; leave-one-out enrollment check
+**Decision.**
+* The profile is the normalised mean of 5 enrollment embeddings.
+* Verification uses cosine similarity against a configurable threshold (default 0.45,
+  calibrated per user).
+* Enrollment fails if any sample's similarity to the mean of the *other* samples is below
+  0.5. A mean that includes the sample itself let a 3-owner + 2-stranger enrollment pass
+  in testing.
+
+## ADR-027: faster-whisper base.en, int8, CPU, offline
+**Decision.**
+* Default `base.en`: 148 MB, about 0.8 s per sentence on the development laptop.
+* Settings: int8, beam 5, built-in VAD, `condition_on_previous_text=False`, plus a
+  hallucination filter.
+* Models are loaded from `models/` with `local_files_only` and `HF_HUB_OFFLINE=1`.
+  Downloading is a separate, explicit script that shows sizes first.
+
+## ADR-028: Voice profile encrypted with Windows DPAPI
+**Decision.**
+* Encryption uses ctypes and `CryptProtectData`, with an application-specific entropy value.
+* No key to store, no new dependency, and tamper detection.
+* **Limit:** it does not protect against malware running as the same user.
+  Raw audio is never stored, so the profile is the only biometric data at rest.
 
 ---
 
@@ -156,8 +209,10 @@ licenses from the code.
 | onnxruntime (via openWakeWord) | MIT | none |
 | sounddevice (adopted Phase 2) / PortAudio | MIT / MIT-style | none |
 | numpy (adopted Phase 2) | BSD-3-Clause | none |
-| faster-whisper | MIT | Whisper weights: MIT |
-| SpeechBrain | Apache-2.0 | Check each Hugging Face model card (ECAPA VoxCeleb models are Apache-2.0) |
+| faster-whisper 1.2.1 (adopted Phase 3) + ctranslate2 4.9 | MIT / MIT | Whisper weights (`Systran/faster-whisper-*`): MIT |
+| SpeechBrain 1.1.2 (adopted Phase 3) | Apache-2.0 | `speechbrain/spkrec-ecapa-voxceleb`: Apache-2.0 |
+| PyTorch 2.16 CPU / torchaudio 2.11 (adopted Phase 3, via SpeechBrain) | BSD-3-Clause / BSD-2-Clause | none |
+| huggingface_hub (via faster-whisper) | Apache-2.0 | used only by the download script; runtime is offline |
 | Piper TTS | Original repo MIT (archived); active fork `piper1-gpl` is **GPL-3.0** | Each voice has its own license; check the voice's model card |
 | MediaPipe | Apache-2.0 | none |
 | OpenCV | Apache-2.0 (4.5+) | none |

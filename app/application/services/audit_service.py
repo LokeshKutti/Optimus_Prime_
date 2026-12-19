@@ -1,6 +1,6 @@
 """Writes important events to the audit trail.
 
-Only small text descriptions are stored, never audio, images or video.
+Only small text descriptions are stored, never audio, transcripts, images or video.
 """
 
 from __future__ import annotations
@@ -18,7 +18,13 @@ from app.domain.events.system_events import (
     SpeakerVerificationCompleted,
     StateChanged,
 )
-from app.domain.events.voice_events import MicrophoneStatusChanged, VoiceEngineStatusChanged
+from app.domain.events.voice_events import (
+    MicrophoneStatusChanged,
+    SpeakerEnrollmentCompleted,
+    SpeakerEnrollmentStarted,
+    SpeechEngineStatusChanged,
+    VoiceEngineStatusChanged,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -30,9 +36,15 @@ def _describe(event: Event) -> tuple[str, str] | None:
     if isinstance(event, EmergencyStopRequested):
         return "security", event.reason
     if isinstance(event, SpeakerVerificationCompleted):
-        if event.bypassed:
-            return "security", "BYPASSED: no speaker verification performed"
-        return "security", f"verified={event.verified} score={event.score:.2f}"
+        why = f" ({event.message})" if event.message else ""
+        return "security", f"verified={event.verified} score={event.score:.2f}{why}"
+    if isinstance(event, SpeakerEnrollmentStarted):
+        return "security", f"voice enrollment started ({event.total_samples} samples)"
+    if isinstance(event, SpeakerEnrollmentCompleted):
+        return "security", f"voice enrollment success={event.success}: {event.message}"
+    if isinstance(event, SpeechEngineStatusChanged):
+        return "voice", f"{event.component} model available={event.available}: {event.message}"
+    # SpeechRecognized is deliberately NOT audited: transcripts are private.
     if isinstance(event, MicrophoneStatusChanged):
         # Privacy trail: when the microphone was opened/closed (never the audio itself).
         return "privacy", f"microphone {event.status.value}: {event.message}"

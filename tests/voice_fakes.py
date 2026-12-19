@@ -149,3 +149,96 @@ class FakeWakeWordProvider:
 
     def close(self) -> None:
         self.closed = True
+
+
+# --------------------------------------------------------------- Phase 3 fakes
+#
+# "Voices" are constant-amplitude chunks: the fake embedder recognises the
+# speaker from the loudest sample, the fake transcriber returns scripted text.
+
+OWNER_VOICE = 3000
+STRANGER_VOICE = 6000
+CLIPPED_VOICE = 32767
+DIMENSIONS = 8
+
+
+def voice_vector(value: int) -> np.ndarray:
+    vector = np.zeros(DIMENSIONS, dtype=np.float32)
+    vector[{OWNER_VOICE: 0, STRANGER_VOICE: 1}.get(value, 2)] = 1.0
+    return vector
+
+
+def sentence(voice: int = OWNER_VOICE, seconds: float = 2.0, silence_seconds: float = 1.0) -> list:
+    """Chunks of 'speech' followed by enough quiet to end the sentence."""
+    speech = [chunk(voice) for _ in range(int(seconds / 0.08))]
+    return speech + [chunk(BACKGROUND) for _ in range(int(silence_seconds / 0.08))]
+
+
+class FakeEmbedder:
+    name = "fake-ecapa"
+    model_id = "fake/ecapa"
+
+    def __init__(self) -> None:
+        self.loaded = False
+        self.closed = False
+        self.load_error: Exception | None = None
+        self.embed_calls = 0
+
+    def load(self) -> None:
+        if self.load_error is not None:
+            raise self.load_error
+        self.loaded = True
+
+    def embed(self, samples: NDArray[np.int16], sample_rate: int) -> np.ndarray:
+        self.embed_calls += 1
+        return voice_vector(int(np.max(np.abs(samples.astype(np.int32)))))
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class MemoryProtector:
+    """Stand-in for DPAPI: reversible, and detects tampering via a prefix."""
+
+    PREFIX = b"FAKE-ENCRYPTED:"
+
+    def protect(self, data: bytes) -> bytes:
+        return self.PREFIX + data[::-1]
+
+    def unprotect(self, data: bytes) -> bytes:
+        from app.core.errors import SpeakerProfileError
+
+        if not data.startswith(self.PREFIX):
+            raise SpeakerProfileError("integrity check failed")
+        return data[len(self.PREFIX):][::-1]
+
+
+class FakeTranscriber:
+    name = "fake-whisper"
+
+    def __init__(self, text: str = "Open Google Chrome.") -> None:
+        self.text = text
+        self.delay = 0.0
+        self.load_error: Exception | None = None
+        self.fail_with: Exception | None = None
+        self.loaded = False
+        self.closed = False
+        self.calls = 0
+
+    def load(self) -> None:
+        if self.load_error is not None:
+            raise self.load_error
+        self.loaded = True
+
+    def transcribe(self, samples: NDArray[np.int16], sample_rate: int):  # type: ignore[no-untyped-def]
+        from app.core.interfaces.speech_recognition import Transcript
+
+        self.calls += 1
+        if self.delay:
+            time.sleep(self.delay)
+        if self.fail_with is not None:
+            raise self.fail_with
+        return Transcript(self.text, "en")
+
+    def close(self) -> None:
+        self.closed = True

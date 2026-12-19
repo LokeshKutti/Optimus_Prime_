@@ -89,6 +89,29 @@ pytest -s                       # show print() output
 * Always stop threads in a fixture's teardown (`yield`, then `voice.stop()`).
 * Run the suite several times to catch flaky timing: `for ($i=0; $i -lt 5; $i++) { pytest -q }`.
 
+### Testing the Phase 3 pipeline
+
+* `tests/voice_rig.py::make_rig(tmp_path)` builds the **real** container with `build_container`,
+  injecting `FakeAudioBackend`, `FakeWakeWordProvider`, `FakeEmbedder`, `FakeTranscriber`
+  and `MemoryProtector`. Use `rig.say(WAKE_MARKER)` for wake phrases and
+  `rig.speak(OWNER_VOICE)` / `rig.speak(STRANGER_VOICE)` for sentences.
+* The fake embedder recognises the "speaker" from the chunk amplitude; `enrolled=False` gives
+  a fresh install without a profile.
+* The fake microphone delivers scripted audio instantly, so `rig.speak` waits until the
+  audio is consumed, and the rig uses a larger audio buffer than production.
+* Real models: `tests/integration/test_real_speech_models.py` synthesises speech with Windows
+  text-to-speech and skips itself if the models are not downloaded.
+
+### Adding a speech or speaker model
+
+1. Implement `SpeechTranscriber` (`app/core/interfaces/speech_recognition.py`) or an `Embedder`
+   (`app/voice/speaker_verification/verifier.py`).
+2. Import the heavy library **inside** `load()`, force offline mode, and raise `SpeechModelError`
+   with a fix-it message for missing files or memory.
+3. Wire it in `app/bootstrap.py::_build_speech`. If it is missing, the result must be
+   "unavailable", never "verified".
+4. Add an automatic real-model test that skips when the model is absent.
+
 ### Adding a wake-word provider
 
 1. Implement every member of `WakeWordProvider` (`app/core/interfaces/wake_word.py`).
@@ -99,8 +122,11 @@ pytest -s                       # show print() output
 
 ### Manual hardware tests
 
-`scripts/list_microphones.py`, `scripts/mic_check.py` (live level + scores, nothing saved) and the
-procedure in `docs/PHASE_2_VOICE_ACTIVATION.md` section 9.
+* Phase 2: `scripts/list_microphones.py`, `scripts/mic_check.py` (live level and scores,
+  nothing saved) and the procedure in `docs/PHASE_2_VOICE_ACTIVATION.md` section 9.
+* Phase 3: `scripts/speech_check.py` (per sentence: quality, speaker score and transcript;
+  nothing saved) and the 15-step procedure in
+  `docs/PHASE_3_SPEAKER_VERIFICATION_AND_STT.md` section 13.
 
 ## 4. Adding dependencies
 
@@ -123,6 +149,8 @@ procedure in `docs/PHASE_2_VOICE_ACTIVATION.md` section 9.
 | UI does not update / random crash from a thread | Something touched a widget outside the GUI thread. Go through `QtEventBridge`. |
 | `database is locked` | Another process (e.g. a DB browser) holds the file open; close it. |
 | Voice/microphone problems | See the troubleshooting table in `PHASE_2_VOICE_ACTIVATION.md`. Start with `scripts/mic_check.py` |
+| Verification / speech-to-text problems | See the troubleshooting table in `PHASE_3_SPEAKER_VERIFICATION_AND_STT.md`. Start with `scripts/speech_check.py` |
+| A model tries to download at runtime (`LocalEntryNotFoundError`) | Model files missing or a config points online: run `scripts/download_speech_models.py`. Runtime is offline by design. |
 | App seems gone after closing the window | It is in the system tray; use tray → Quit |
 
 Tools:
